@@ -5,3 +5,7 @@ webrtc-closed-udp.patch
 # Not compiled yet:
 # gpu.patch
 # chrome-look.patch
+# machine.patch
+# voices.patch
+# fonts.patch
+# screen.patch

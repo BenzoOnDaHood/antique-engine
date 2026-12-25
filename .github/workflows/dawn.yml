@@ -24,7 +24,7 @@ jobs:
           echo "Chromium $version, Dawn $revision"
           git init -q /d/dawn && cd /d/dawn
           git fetch -q --depth 1 https://dawn.googlesource.com/dawn.git "$revision" && git checkout -q FETCH_HEAD
-          sed -i "s#^        'third_party/abseil-cpp',#&\n        'third_party/node-api-headers',\n        'third_party/node-addon-api',\n        'third_party/gpuweb',#; /directx-shader-compiler/d; /google_benchmark/d; /libprotobuf-mutator/d" tools/fetch_dawn_dependencies.py
+          sed -i "s#^        'third_party/abseil-cpp',#&\n        'third_party/node-api-headers',\n        'third_party/node-addon-api',\n        'third_party/gpuweb',#; /google_benchmark/d; /libprotobuf-mutator/d" tools/fetch_dawn_dependencies.py
           python tools/fetch_dawn_dependencies.py
           for patch in $(sed 's/\r//; s/^# //' "$GITHUB_WORKSPACE/patches/series" | grep '\.patch$'); do
             if grep -q '^diff --git a/third_party/dawn/' "$GITHUB_WORKSPACE/patches/$patch"; then
@@ -36,7 +36,7 @@ jobs:
         shell: cmd
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S D:\dawn -B D:\out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /EHsc /DDAWN_USE_BUILT_DXC" -DDAWN_BUILD_NODE_BINDINGS=ON -DDAWN_ENABLE_D3D11=OFF -DDAWN_ENABLE_VULKAN=OFF -DDAWN_ENABLE_NULL=OFF -DDAWN_BUILD_SAMPLES=OFF -DDAWN_BUILD_TESTS=OFF -DDAWN_USE_GLFW=OFF -DDAWN_BUILD_PROTOBUF=OFF -DTINT_BUILD_TESTS=OFF -DTINT_BUILD_SPV_READER=OFF -DTINT_BUILD_SPV_WRITER=OFF -DTINT_BUILD_GLSL_WRITER=OFF -DTINT_BUILD_GLSL_VALIDATOR=OFF || exit /b 1
+          cmake -S D:\dawn -B D:\out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /EHsc /DDAWN_USE_BUILT_DXC /ID:\dawn\third_party\directx-shader-compiler\src\include" -DDAWN_BUILD_NODE_BINDINGS=ON -DDAWN_ENABLE_D3D11=OFF -DDAWN_ENABLE_VULKAN=OFF -DDAWN_ENABLE_NULL=OFF -DDAWN_BUILD_SAMPLES=OFF -DDAWN_BUILD_TESTS=OFF -DDAWN_USE_GLFW=OFF -DDAWN_BUILD_PROTOBUF=OFF -DTINT_BUILD_TESTS=OFF -DTINT_BUILD_SPV_READER=OFF -DTINT_BUILD_SPV_WRITER=OFF -DTINT_BUILD_GLSL_WRITER=OFF -DTINT_BUILD_GLSL_VALIDATOR=OFF || exit /b 1
           cmake --build D:\out --target dawn_node tint_cmd_tint_cmd || exit /b 1
           mkdir D:\result
           copy D:\out\dawn.node D:\result || exit /b 1

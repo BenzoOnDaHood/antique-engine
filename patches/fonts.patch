@@ -1,0 +1,203 @@
+--antique-fonts=C:\path\fonts.txt: the font families that pages see, one per line, UTF-8, in the names of Windows
+programs ("Arial Black", "Segoe UI Semibold").
+
+Pages can only have fonts that are installed, so the list hides the rest. The browser process makes one DirectWrite
+collection from it and uses it everywhere: font-family, local(), missing characters, Local Font Access. A list that can't
+be read stops the browser. Without the switch nothing changes.
+
+diff --git a/components/services/font_data/dwrite_local_font_matcher.cc b/components/services/font_data/dwrite_local_font_matcher.cc
+index 8571b6f..fced083 100644
+--- a/components/services/font_data/dwrite_local_font_matcher.cc
++++ b/components/services/font_data/dwrite_local_font_matcher.cc
+@@ -141,6 +141,13 @@ void DWriteLocalFontMatcher::EnsureDirectWriteInitialized() {
+ 
+ void DWriteLocalFontMatcher::GetLocalFontSet(
+     const Microsoft::WRL::ComPtr<IDWriteFactory3>& factory3) {
++  if (auto antique_collection = gfx::win::GetAntiqueFontCollection()) {
++    if (FAILED(antique_collection->GetFontSet(&system_font_set_))) {
++      system_font_set_ = nullptr;
++    }
++    return;
++  }
++
+   const std::vector<base::FilePath>* sideloaded_fonts =
+       gfx::win::GetSideloadedFontsForTesting();  // IN-TEST
+   if (!sideloaded_fonts) {
+diff --git a/content/browser/font_access/font_enumeration_data_source_win.cc b/content/browser/font_access/font_enumeration_data_source_win.cc
+index dbcb693..d29cfd6 100644
+--- a/content/browser/font_access/font_enumeration_data_source_win.cc
++++ b/content/browser/font_access/font_enumeration_data_source_win.cc
+@@ -40,6 +40,11 @@ Microsoft::WRL::ComPtr<IDWriteFontCollection> GetSystemFonts() {
+   if (!factory)
+     return collection;
+ 
++  if (auto antique_collection = gfx::win::GetAntiqueFontCollection()) {
++    antique_collection.As(&collection);
++    return collection;
++  }
++
+   HRESULT hr = factory->GetSystemFontCollection(&collection);
+   if (FAILED(hr))
+     collection = nullptr;
+diff --git a/content/browser/renderer_host/dwrite_font_proxy_impl_win.cc b/content/browser/renderer_host/dwrite_font_proxy_impl_win.cc
+index 6b59bf2..6b85f00 100644
+--- a/content/browser/renderer_host/dwrite_font_proxy_impl_win.cc
++++ b/content/browser/renderer_host/dwrite_font_proxy_impl_win.cc
+@@ -125,6 +125,9 @@ bool CheckRequiredStylesPresent(IDWriteFontCollection* collection,
+ 
+ HRESULT GetLocalFontCollection(mswr::ComPtr<IDWriteFactory3>& factory,
+                                IDWriteFontCollection** collection) {
++  if (auto antique_collection = gfx::win::GetAntiqueFontCollection()) {
++    return antique_collection->QueryInterface(collection);
++  }
+   if (!g_sideloaded_fonts) {
+     // Normal path - use the system's font collection with no sideloading.
+     return factory->GetSystemFontCollection(collection);
+diff --git a/ui/gfx/win/direct_write.cc b/ui/gfx/win/direct_write.cc
+index 83a9552..e19522b 100644
+--- a/ui/gfx/win/direct_write.cc
++++ b/ui/gfx/win/direct_write.cc
+@@ -13,8 +13,16 @@
+ #include <string>
+ #include <string_view>
+ 
++#include "base/check_op.h"
++#include "base/command_line.h"
++#include "base/containers/flat_set.h"
+ #include "base/debug/alias.h"
++#include "base/files/file_util.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "base/notreached.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "skia/ext/font_utils.h"
+@@ -33,8 +41,77 @@ IDWriteFactory* g_direct_write_factory = nullptr;
+ // font. Usually this is the Ahem.ttf font. Leaked at shutdown.
+ std::vector<base::FilePath>* g_sideloaded_fonts = nullptr;
+ 
++// A text file with the font families that pages see, one name per line, UTF-8.
++// These are the names that Windows programs show: "Arial", "Arial Black",
++// "Segoe UI Semibold".
++constexpr char kAntiqueFonts[] = "antique-fonts";
++
++Microsoft::WRL::ComPtr<IDWriteFontCollection1> CreateAntiqueFontCollection() {
++  const base::FilePath path =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValuePath(kAntiqueFonts);
++  if (path.empty()) {
++    return nullptr;
++  }
++  std::string text;
++  if (!base::ReadFileToString(path, &text)) {
++    LOG(FATAL) << "Can't read the fonts of the profile: " << path;
++  }
++  std::vector<std::wstring> lines;
++  for (const std::string& line : base::SplitString(
++           text, "\r\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
++    lines.push_back(base::ToLowerASCII(base::UTF8ToWide(line)));
++  }
++  const base::flat_set<std::wstring> families(std::move(lines));
++
++  Microsoft::WRL::ComPtr<IDWriteFactory> factory;
++  CreateDWriteFactory(&factory);
++  Microsoft::WRL::ComPtr<IDWriteFactory3> factory3;
++  CHECK(SUCCEEDED(factory.As(&factory3)));
++  Microsoft::WRL::ComPtr<IDWriteFontSet> system_set;
++  CHECK(SUCCEEDED(factory3->GetSystemFontSet(&system_set)));
++  Microsoft::WRL::ComPtr<IDWriteFontSetBuilder> builder;
++  CHECK(SUCCEEDED(factory3->CreateFontSetBuilder(&builder)));
++  for (UINT32 i = 0; i < system_set->GetFontCount(); ++i) {
++    BOOL exists = FALSE;
++    Microsoft::WRL::ComPtr<IDWriteLocalizedStrings> names;
++    if (FAILED(system_set->GetPropertyValues(
++            i, DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, &exists, &names)) ||
++        !exists) {
++      continue;
++    }
++    bool visible = false;
++    for (UINT32 k = 0; k < names->GetCount() && !visible; ++k) {
++      UINT32 length = 0;
++      if (FAILED(names->GetStringLength(k, &length))) {
++        continue;
++      }
++      std::wstring name(length + 1, L'\0');
++      if (FAILED(names->GetString(k, name.data(), length + 1))) {
++        continue;
++      }
++      name.resize(length);
++      visible = families.contains(base::ToLowerASCII(name));
++    }
++    Microsoft::WRL::ComPtr<IDWriteFontFaceReference> face;
++    if (visible && SUCCEEDED(system_set->GetFontFaceReference(i, &face))) {
++      CHECK(SUCCEEDED(builder->AddFontFaceReference(face.Get())));
++    }
++  }
++  Microsoft::WRL::ComPtr<IDWriteFontSet> set;
++  CHECK(SUCCEEDED(builder->CreateFontSet(&set)));
++  CHECK_GT(set->GetFontCount(), 0u) << "The profile has no fonts";
++  Microsoft::WRL::ComPtr<IDWriteFontCollection1> collection;
++  CHECK(SUCCEEDED(
++      factory3->CreateFontCollectionFromFontSet(set.Get(), &collection)));
++  return collection;
++}
++
+ bool GetFontCollection(Microsoft::WRL::ComPtr<IDWriteFactory>& factory,
+                        IDWriteFontCollection** collection) {
++  if (auto antique_collection = GetAntiqueFontCollection()) {
++    CHECK(SUCCEEDED(antique_collection->QueryInterface(collection)));
++    return true;
++  }
+   if (!g_sideloaded_fonts) {
+     // Normal path - The DirectWrite font manager will use the system's font
+     // collection with no sideloading when passed `nullptr` for the collection.
+@@ -128,6 +205,13 @@ const std::vector<base::FilePath>* GetSideloadedFontsForTesting() {
+   return g_sideloaded_fonts;
+ }
+ 
++Microsoft::WRL::ComPtr<IDWriteFontCollection1> GetAntiqueFontCollection() {
++  static const base::NoDestructor<
++      Microsoft::WRL::ComPtr<IDWriteFontCollection1>>
++      collection(CreateAntiqueFontCollection());
++  return *collection;
++}
++
+ void CreateDWriteFactory(IDWriteFactory** factory) {
+   Microsoft::WRL::ComPtr<IUnknown> factory_unknown;
+   HRESULT hr =
+@@ -159,8 +243,6 @@ void InitializeDirectWrite() {
+   bool should_use_collection = GetFontCollection(factory, &collection);
+   if (g_sideloaded_fonts) {
+     DCHECK(should_use_collection);
+-  } else {
+-    DCHECK(!should_use_collection);
+   }
+ 
+   sk_sp<SkFontMgr> direct_write_font_mgr = SkFontMgr_New_DirectWrite(
+diff --git a/ui/gfx/win/direct_write.h b/ui/gfx/win/direct_write.h
+index 7d3911a..8050ccc 100644
+--- a/ui/gfx/win/direct_write.h
++++ b/ui/gfx/win/direct_write.h
+@@ -6,6 +6,8 @@
+ #define UI_GFX_WIN_DIRECT_WRITE_H_
+ 
+ #include <dwrite.h>
++#include <dwrite_3.h>
++#include <wrl/client.h>
+ 
+ #include <optional>
+ #include <string_view>
+@@ -24,6 +26,12 @@ const std::vector<base::FilePath>* GetSideloadedFontsForTesting();
+ 
+ COMPONENT_EXPORT(GFX) void InitializeDirectWrite();
+ 
++// The fonts of the profile, or null if --antique-fonts is not set and pages see
++// all fonts of Windows. Only the browser process has the switch, the others get
++// fonts from it.
++COMPONENT_EXPORT(GFX)
++Microsoft::WRL::ComPtr<IDWriteFontCollection1> GetAntiqueFontCollection();
++
+ // Creates a DirectWrite factory.
+ COMPONENT_EXPORT(GFX) void CreateDWriteFactory(IDWriteFactory** factory);
+ 

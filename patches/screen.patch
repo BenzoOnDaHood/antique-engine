@@ -1,0 +1,424 @@
+--antique-screen=1920x1080 or 1920x1080+1920+0: resolution of the screen that pages see, in pixels of Windows, and where
+it is on the monitors of this computer at start.
+
+ScreenWin, which turns pixels of Windows into coordinates of pages, has one display: this part of the monitor. So screen.*,
+media queries, the position of windows, mouse events and popups agree. Windows are not larger than it, also maximized and in
+full screen. It follows a window that the user moves elsewhere, therefore only one window at a time has to be inside. It is
+cut to the monitor if that is smaller. Without the switch nothing changes.
+
+diff --git a/ui/display/win/screen_win.cc b/ui/display/win/screen_win.cc
+index 7413df5..07b8f46 100644
+--- a/ui/display/win/screen_win.cc
++++ b/ui/display/win/screen_win.cc
+@@ -15,6 +15,7 @@
+ #include "base/auto_reset.h"
+ #include "base/callback_list.h"
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/flat_set.h"
+ #include "base/debug/alias.h"
+@@ -26,6 +27,8 @@
+ #include "base/metrics/histogram_functions.h"
+ #include "base/no_destructor.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
+ #include "base/trace_event/trace_event.h"
+ #include "base/win/win_util.h"
+ #include "base/win/windows_version.h"
+@@ -42,6 +45,7 @@
+ #include "ui/display/win/local_process_window_finder_win.h"
+ #include "ui/display/win/scaling_util.h"
+ #include "ui/display/win/screen_win_display.h"
++#include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/point_conversions.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/rect_f.h"
+@@ -334,10 +338,83 @@ Display CreateDisplayFromDisplayInfo(
+   return display;
+ }
+ 
++// --antique-screen=1920x1080 or 1920x1080+1920+0: resolution of the screen that
++// pages see and where it is on the monitors of this computer at start. Windows
++// stay inside of it. It follows a window that the user moves elsewhere.
++constexpr char kAntiqueScreen[] = "antique-screen";
++
++struct AntiqueScreen {
++  gfx::Size size;  // Empty without the switch.
++  gfx::Point origin;
++};
++
++AntiqueScreen ParseAntiqueScreen() {
++  AntiqueScreen screen;
++  const std::vector<std::string> parts = base::SplitString(
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          kAntiqueScreen),
++      "x+", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
++  std::vector<int> numbers;
++  for (const std::string& part : parts) {
++    int number = 0;
++    if (!base::StringToInt(part, &number)) {
++      return screen;
++    }
++    numbers.push_back(number);
++  }
++  if (numbers.size() == 2 || numbers.size() == 4) {
++    screen.size = gfx::Size(numbers[0], numbers[1]);
++  }
++  if (numbers.size() == 4) {
++    screen.origin = gfx::Point(numbers[2], numbers[3]);
++  }
++  return screen;
++}
++
++AntiqueScreen& GetAntiqueScreen() {
++  static base::NoDestructor<AntiqueScreen> screen(ParseAntiqueScreen());
++  return *screen;
++}
++
++// The screen of the profile on a monitor. The taskbar takes as much of it as of
++// the monitor.
++void GetAntiqueRects(const gfx::Rect& monitor,
++                     const gfx::Rect& monitor_work,
++                     gfx::Rect* screen,
++                     gfx::Rect* screen_work) {
++  *screen = gfx::Rect(GetAntiqueScreen().origin, GetAntiqueScreen().size);
++  screen->AdjustToFit(monitor);
++  *screen_work = *screen;
++  screen_work->Inset(gfx::Insets::TLBR(
++      monitor_work.y() - monitor.y(), monitor_work.x() - monitor.x(),
++      monitor.bottom() - monitor_work.bottom(),
++      monitor.right() - monitor_work.right()));
++}
++
++// Pages see one screen, whatever monitors this computer has.
++void ApplyAntiqueScreen(std::vector<ScreenWinDisplay>* displays) {
++  if (GetAntiqueScreen().size.IsEmpty() || displays->empty()) {
++    return;
++  }
++  const HMONITOR monitor = ::MonitorFromPoint(
++      GetAntiqueScreen().origin.ToPOINT(), MONITOR_DEFAULTTONEAREST);
++  const auto it = std::ranges::find(
++      *displays, monitor, [](const auto& display) { return display.hmonitor(); });
++  ScreenWinDisplay display = it == displays->end() ? displays->front() : *it;
++  gfx::Rect screen;
++  gfx::Rect screen_work;
++  GetAntiqueRects(display.screen_rect(), display.screen_work_rect(), &screen,
++                  &screen_work);
++  display.SetAntiqueScreen(screen, screen_work);
++  displays->clear();
++  displays->push_back(std::move(display));
++}
++
+ // The primary display has 0,0 origin on Windows.
+ // https://learn.microsoft.com/en-us/windows/win32/gdi/the-virtual-screen
+ bool IsPrimaryScreenWinDisplay(const ScreenWinDisplay& win_display) {
+-  return win_display.screen_rect().origin().IsOrigin();
++  return !GetAntiqueScreen().size.IsEmpty() ||
++         win_display.screen_rect().origin().IsOrigin();
+ }
+ 
+ // Windows historically has had a hard time handling displays of DPIs higher
+@@ -1057,6 +1134,7 @@ void ScreenWin::UpdateFromDisplayInfosImpl(
+   // displays are found.
+   auto new_screen_win_displays = DisplayInfosToScreenWinDisplays(
+       display_infos, color_profile_reader_.get(), dxgi_info_.get());
++  ApplyAntiqueScreen(&new_screen_win_displays);
+ 
+   // If the above function returns empty list, we need to wait for next updates.
+   if (new_screen_win_displays.empty()) {
+@@ -1386,4 +1464,55 @@ ScreenWin* GetScreenWin() {
+   return g_instance;
+ }
+ 
++bool GetPlacementMonitorInfo(HMONITOR monitor, MONITORINFO* monitor_info) {
++  if (!::GetMonitorInfo(monitor, monitor_info)) {
++    return false;
++  }
++  if (!GetAntiqueScreen().size.IsEmpty()) {
++    gfx::Rect screen;
++    gfx::Rect screen_work;
++    GetAntiqueRects(gfx::Rect(monitor_info->rcMonitor),
++                    gfx::Rect(monitor_info->rcWork), &screen, &screen_work);
++    monitor_info->rcMonitor = screen.ToRECT();
++    monitor_info->rcWork = screen_work.ToRECT();
++  }
++  return true;
++}
++
++bool MoveAntiqueScreenToWindow(HWND hwnd) {
++  RECT window_rect;
++  MONITORINFO monitor_info = {sizeof(monitor_info)};
++  if (GetAntiqueScreen().size.IsEmpty() || !::IsWindowVisible(hwnd) ||
++      ::IsIconic(hwnd) || ::IsZoomed(hwnd) ||
++      !::GetWindowRect(hwnd, &window_rect) ||
++      !::GetMonitorInfo(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
++                        &monitor_info)) {
++    return false;
++  }
++  // Windows adds an invisible border for resizing.
++  gfx::Rect window(window_rect);
++  window.Inset(::GetSystemMetrics(SM_CXSIZEFRAME) +
++               ::GetSystemMetrics(SM_CXPADDEDBORDER));
++  const gfx::Rect monitor(monitor_info.rcMonitor);
++  gfx::Rect screen;
++  gfx::Rect screen_work;
++  GetAntiqueRects(monitor, gfx::Rect(monitor_info.rcWork), &screen,
++                  &screen_work);
++  const auto shift = [](int from, int to, int window_from, int window_to) {
++    return window_from < from ? window_from - from
++           : window_to > to   ? std::min(window_to - to, window_from - from)
++                              : 0;
++  };
++  screen.Offset(
++      shift(screen.x(), screen.right(), window.x(), window.right()),
++      shift(screen.y(), screen.bottom(), window.y(), window.bottom()));
++  screen.AdjustToFit(monitor);
++  if (screen.origin() == GetAntiqueScreen().origin) {
++    return false;
++  }
++  GetAntiqueScreen().origin = screen.origin();
++  GetScreenWin()->UpdateDisplayInfos();
++  return true;
++}
++
+ }  // namespace display::win
+diff --git a/ui/display/win/screen_win.h b/ui/display/win/screen_win.h
+index 3fbc8a9..710ec96 100644
+--- a/ui/display/win/screen_win.h
++++ b/ui/display/win/screen_win.h
+@@ -364,6 +364,16 @@ class DISPLAY_EXPORT ScreenWin : public Screen,
+ // ScreenWin instance that may be replaced with the real one later if necessary.
+ DISPLAY_EXPORT ScreenWin* GetScreenWin();
+ 
++// ::GetMonitorInfo() for placing windows. With --antique-screen the monitor and
++// its work area are the screen of the profile on that monitor.
++DISPLAY_EXPORT bool GetPlacementMonitorInfo(HMONITOR monitor,
++                                            MONITORINFO* monitor_info);
++
++// The screen of the profile is smaller than the monitor. If the window is not
++// inside, moves the screen there and returns true: the position of the window
++// for pages has changed. Does nothing without --antique-screen.
++DISPLAY_EXPORT bool MoveAntiqueScreenToWindow(HWND hwnd);
++
+ }  // namespace display::win
+ 
+ #endif  // UI_DISPLAY_WIN_SCREEN_WIN_H_
+diff --git a/ui/display/win/screen_win_display.cc b/ui/display/win/screen_win_display.cc
+index f48e08d..baa978e 100644
+--- a/ui/display/win/screen_win_display.cc
++++ b/ui/display/win/screen_win_display.cc
+@@ -5,6 +5,7 @@
+ #include "ui/display/win/screen_win_display.h"
+ 
+ #include "ui/display/win/display_info.h"
++#include "ui/gfx/geometry/vector2d.h"
+ 
+ namespace display {
+ namespace win {
+@@ -42,6 +43,18 @@ ScreenWinDisplay::ScreenWinDisplay(const Display& display,
+       screen_work_rect_(display_info.screen_work_rect()),
+       hmonitor_(display_info.hmonitor()) {}
+ 
++void ScreenWinDisplay::SetAntiqueScreen(const gfx::Rect& screen_rect,
++                                        const gfx::Rect& screen_work_rect) {
++  pixel_bounds_ = screen_rect;
++  screen_rect_ = screen_rect;
++  screen_work_rect_ = screen_work_rect;
++  const float scale = 1.0f / display_.device_scale_factor();
++  const gfx::Vector2d origin = screen_rect.OffsetFromOrigin();
++  display_.set_bounds(gfx::ScaleToEnclosingRect(screen_rect - origin, scale));
++  display_.set_work_area(
++      gfx::ScaleToEnclosingRect(screen_work_rect - origin, scale));
++}
++
+ void ScreenWinDisplay::InvalidateHMONITOR() {
+   hmonitor_.reset();
+ }
+diff --git a/ui/display/win/screen_win_display.h b/ui/display/win/screen_win_display.h
+index 29487e2..c023020 100644
+--- a/ui/display/win/screen_win_display.h
++++ b/ui/display/win/screen_win_display.h
+@@ -40,6 +40,11 @@ class ScreenWinDisplay final {
+ 
+   Display& modifiable_display() { return display_; }
+ 
++  // Leaves a part of the monitor: the screen of an Antique profile. Its top left
++  // corner is the origin for pages.
++  void SetAntiqueScreen(const gfx::Rect& screen_rect,
++                        const gfx::Rect& screen_work_rect);
++
+   // Clear the cached HMONITOR. This should be called whenever WM_DISPLAYCHANGE
+   // is received since the handle may no longer be valid.
+   void InvalidateHMONITOR();
+diff --git a/ui/views/win/fullscreen_handler.cc b/ui/views/win/fullscreen_handler.cc
+index 3acc840..ca47ea8 100644
+--- a/ui/views/win/fullscreen_handler.cc
++++ b/ui/views/win/fullscreen_handler.cc
+@@ -77,8 +77,8 @@ void FullscreenHandler::ProcessFullscreen(bool fullscreen,
+         ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+     saved_window_info_.monitor_info.cbSize =
+         sizeof(saved_window_info_.monitor_info);
+-    ::GetMonitorInfo(saved_window_info_.monitor,
+-                     &saved_window_info_.monitor_info);
++    display::win::GetPlacementMonitorInfo(saved_window_info_.monitor,
++                                          &saved_window_info_.monitor_info);
+   }
+ 
+   fullscreen_ = fullscreen;
+@@ -103,7 +103,7 @@ void FullscreenHandler::ProcessFullscreen(bool fullscreen,
+       HMONITOR monitor = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+       MONITORINFO monitor_info;
+       monitor_info.cbSize = sizeof(monitor_info);
+-      ::GetMonitorInfo(monitor, &monitor_info);
++      display::win::GetPlacementMonitorInfo(monitor, &monitor_info);
+       window_rect = gfx::Rect(monitor_info.rcMonitor);
+     }
+     ::SetWindowPos(hwnd_, nullptr, window_rect.x(), window_rect.y(),
+@@ -122,7 +122,7 @@ void FullscreenHandler::ProcessFullscreen(bool fullscreen,
+         ::MonitorFromRect(&saved_window_info_.rect, MONITOR_DEFAULTTONEAREST);
+     MONITORINFO monitor_info;
+     monitor_info.cbSize = sizeof(monitor_info);
+-    ::GetMonitorInfo(monitor, &monitor_info);
++    display::win::GetPlacementMonitorInfo(monitor, &monitor_info);
+     // Adjust the window bounds to restore, if displays were disconnected,
+     // virtually rearranged, or otherwise changed metrics during fullscreen.
+     if (monitor != saved_window_info_.monitor ||
+diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
+index 3efb15f..4ba6e34 100644
+--- a/ui/views/win/hwnd_message_handler.cc
++++ b/ui/views/win/hwnd_message_handler.cc
+@@ -1821,8 +1821,8 @@ void HWNDMessageHandler::PostProcessActivateMessage(
+     // Restore the bounds of the window to fullscreen.
+     CHECK(IsFullscreen(), base::NotFatalUntil::M163);
+     MONITORINFO monitor_info = {sizeof(monitor_info)};
+-    ::GetMonitorInfo(::MonitorFromWindow(hwnd(), MONITOR_DEFAULTTOPRIMARY),
+-                     &monitor_info);
++    display::win::GetPlacementMonitorInfo(
++        ::MonitorFromWindow(hwnd(), MONITOR_DEFAULTTOPRIMARY), &monitor_info);
+     SetBoundsInternal(gfx::Rect(monitor_info.rcMonitor), false);
+     if (IsDestroyed()) {
+       return;
+@@ -1985,7 +1985,7 @@ void HWNDMessageHandler::ResetWindowRegion(bool force, bool redraw) {
+     HMONITOR monitor = ::MonitorFromWindow(hwnd(), MONITOR_DEFAULTTONEAREST);
+     MONITORINFO mi;
+     mi.cbSize = sizeof mi;
+-    ::GetMonitorInfo(monitor, &mi);
++    display::win::GetPlacementMonitorInfo(monitor, &mi);
+     RECT work_rect = mi.rcWork;
+     OffsetRect(&work_rect, static_cast<int>(-window_rect.left),
+                static_cast<int>(-window_rect.top));
+@@ -2283,7 +2283,19 @@ void HWNDMessageHandler::OnEnterMenuLoop(BOOL from_track_popup_menu) {
+   }
+ }
+ 
++void HWNDMessageHandler::UpdateAntiqueScreen() {
++  if (antique_size_move_ || IsFullscreen() || ::GetParent(hwnd()) ||
++      !(::GetWindowLong(hwnd(), GWL_STYLE) & WS_THICKFRAME)) {
++    return;
++  }
++  if (display::win::MoveAntiqueScreenToWindow(hwnd()) && !IsDestroyed()) {
++    // The window is where it was, but its coordinates are new.
++    delegate_->HandleMove();
++  }
++}
++
+ void HWNDMessageHandler::OnEnterSizeMove() {
++  antique_size_move_ = true;
+   user_resize_move_detector_.OnEnterSizeMove();
+   delegate_->HandleBeginWMSizeMove();
+   SetMsgHandled(FALSE);
+@@ -2319,6 +2331,8 @@ void HWNDMessageHandler::OnExitMenuLoop(BOOL is_shortcut_menu) {
+ void HWNDMessageHandler::OnExitSizeMove() {
+   user_resize_move_detector_.OnExitSizeMove();
+   delegate_->HandleEndWMSizeMove();
++  antique_size_move_ = false;
++  UpdateAntiqueScreen();
+   SetMsgHandled(FALSE);
+   // If the window was moved to a monitor which has a fullscreen window active,
+   // we need to reduce the size of the fullscreen window by 1px.
+@@ -2350,6 +2364,27 @@ void HWNDMessageHandler::OnGetMinMaxInfo(MINMAXINFO* minmax_info) {
+     minmax_info->ptMaxTrackSize.x = max_window_size.width();
+     minmax_info->ptMaxTrackSize.y = max_window_size.height();
+   }
++
++  // A window is not larger than the screen of the profile, maximized or not.
++  // Windows has filled in the values for the monitor, with invisible borders.
++  const HMONITOR monitor =
++      ::MonitorFromWindow(hwnd(), MONITOR_DEFAULTTONEAREST);
++  MONITORINFO real = {sizeof(real)};
++  MONITORINFO screen = {sizeof(screen)};
++  if (::GetMonitorInfo(monitor, &real) &&
++      display::win::GetPlacementMonitorInfo(monitor, &screen) &&
++      !::EqualRect(&real.rcMonitor, &screen.rcMonitor)) {
++    const gfx::Rect area(IsFullscreen() ? screen.rcMonitor : screen.rcWork);
++    const LONG border = std::max<LONG>(0, -minmax_info->ptMaxPosition.x);
++    minmax_info->ptMaxPosition.x = area.x() - real.rcMonitor.left - border;
++    minmax_info->ptMaxPosition.y = area.y() - real.rcMonitor.top - border;
++    minmax_info->ptMaxSize.x = area.width() + 2 * border;
++    minmax_info->ptMaxSize.y = area.height() + 2 * border;
++    minmax_info->ptMaxTrackSize.x =
++        std::min(minmax_info->ptMaxTrackSize.x, minmax_info->ptMaxSize.x);
++    minmax_info->ptMaxTrackSize.y =
++        std::min(minmax_info->ptMaxTrackSize.y, minmax_info->ptMaxSize.y);
++  }
+   SetMsgHandled(FALSE);
+ }
+ 
+@@ -3461,6 +3496,12 @@ void HWNDMessageHandler::OnWindowPosChanged(WINDOWPOS* window_pos) {
+     delegate_->HandleVisibilityChanged(false);
+   }
+   UpdateDwmFrame();
++  // Win+arrows and other programs move windows without the loop of the mouse.
++  if (!(window_pos->flags & SWP_NOMOVE)) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&HWNDMessageHandler::UpdateAntiqueScreen,
++                                  msg_handler_weak_factory_.GetWeakPtr()));
++  }
+   SetMsgHandled(FALSE);
+ }
+ 
+@@ -4130,8 +4171,8 @@ void HWNDMessageHandler::OnBackgroundFullscreen() {
+   // Reduce the bounds of the window by 1px to ensure that Windows does
+   // not treat this like a fullscreen window.
+   MONITORINFO monitor_info = {sizeof(monitor_info)};
+-  ::GetMonitorInfo(::MonitorFromWindow(hwnd(), MONITOR_DEFAULTTOPRIMARY),
+-                   &monitor_info);
++  display::win::GetPlacementMonitorInfo(
++      ::MonitorFromWindow(hwnd(), MONITOR_DEFAULTTOPRIMARY), &monitor_info);
+   gfx::Rect shrunk_rect(monitor_info.rcMonitor);
+   shrunk_rect.set_height(shrunk_rect.height() - 1);
+   background_fullscreen_hack_ = true;
+@@ -4254,7 +4295,7 @@ bool HWNDMessageHandler::GetMonitorAndRects(const RECT& rect,
+   }
+   MONITORINFO monitor_info = {0};
+   monitor_info.cbSize = sizeof(monitor_info);
+-  ::GetMonitorInfo(*monitor, &monitor_info);
++  display::win::GetPlacementMonitorInfo(*monitor, &monitor_info);
+   *monitor_rect = gfx::Rect(monitor_info.rcMonitor);
+   *work_area = gfx::Rect(monitor_info.rcWork);
+   return true;
+diff --git a/ui/views/win/hwnd_message_handler.h b/ui/views/win/hwnd_message_handler.h
+index 79bc13f..e514294 100644
+--- a/ui/views/win/hwnd_message_handler.h
++++ b/ui/views/win/hwnd_message_handler.h
+@@ -581,6 +581,8 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+   LRESULT OnEraseBkgnd(HDC dc);
+   void OnExitMenuLoop(BOOL is_shortcut_menu);
+   void OnExitSizeMove();
++  // Moves the screen of the profile to this window, see --antique-screen.
++  void UpdateAntiqueScreen();
+   void OnGetMinMaxInfo(MINMAXINFO* minmax_info);
+   LRESULT OnGetObject(UINT message, WPARAM w_param, LPARAM l_param);
+   LRESULT OnImeMessages(UINT message, WPARAM w_param, LPARAM l_param);
+@@ -815,6 +817,9 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,
+ 
+   UserResizeMoveDetector user_resize_move_detector_;
+ 
++  // The user is moving or resizing the window.
++  bool antique_size_move_ = false;
++
+   // Stores a pointer to the WindowEventTarget interface implemented by this
+   // class. Allows callers to retrieve the interface pointer.
+   std::unique_ptr<ui::ViewProp> prop_window_target_;

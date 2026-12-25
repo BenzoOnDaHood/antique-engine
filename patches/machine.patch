@@ -1,0 +1,113 @@
+--antique-threads=8 --antique-memory=8075: processor threads and physical memory (MiB) of the profile.
+
+base::SysInfo returns them in every process, so all that depends on them agrees: hardwareConcurrency and cpuPerformance,
+thread pools, deviceMemory and its client hint, the heap limit of V8 in performance.memory. Both have to be at most what
+the computer has. Without the switches nothing changes.
+
+diff --git a/base/base_switches.h b/base/base_switches.h
+index ceda207..584a91c 100644
+--- a/base/base_switches.h
++++ b/base/base_switches.h
+@@ -11,6 +11,12 @@
+ 
+ namespace switches {
+ 
++// Physical memory of the profile in MiB and the number of its processor threads.
++// Everything in Chromium that asks base::SysInfo sees them: deviceMemory and the
++// heap limit of V8, hardwareConcurrency and cpuPerformance.
++inline constexpr char kAntiqueMemory[] = "antique-memory";
++inline constexpr char kAntiqueThreads[] = "antique-threads";
++
+ // Disables the crash reporting.
+ inline constexpr char kDisableBreakpad[] = "disable-breakpad";
+ 
+diff --git a/base/system/sys_info.cc b/base/system/sys_info.cc
+index 02daeaf..5124ee4 100644
+--- a/base/system/sys_info.cc
++++ b/base/system/sys_info.cc
+@@ -14,6 +14,7 @@
+ #include "base/location.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/system/sys_info_internal.h"
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+@@ -50,6 +51,14 @@ ByteSize SysInfo::AmountOfTotalPhysicalMemory() {
+     return *g_amount_of_physical_memory_for_testing;
+   }
+ 
++  unsigned antique_mib = 0;
++  if (StringToUint(base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++                       switches::kAntiqueMemory),
++                   &antique_mib) &&
++      antique_mib > 0) {
++    return MiB(antique_mib);
++  }
++
+   return AmountOfTotalPhysicalMemoryImpl();
+ }
+ 
+diff --git a/base/system/sys_info_win.cc b/base/system/sys_info_win.cc
+index 4584fde..a4c4a46 100644
+--- a/base/system/sys_info_win.cc
++++ b/base/system/sys_info_win.cc
+@@ -15,13 +15,16 @@
+ #include <type_traits>
+ #include <vector>
+ 
++#include "base/base_switches.h"
+ #include "base/byte_size.h"
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/files/file_path.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/process/process_metrics.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/sys_string_conversions.h"
+@@ -127,6 +130,15 @@ namespace base {
+ 
+ // static
+ int SysInfo::NumberOfProcessors() {
++  // Some threads are started before the command line is parsed.
++  int antique_threads = 0;
++  if (CommandLine::InitializedForCurrentProcess() &&
++      StringToInt(CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++                      switches::kAntiqueThreads),
++                  &antique_threads) &&
++      antique_threads > 0) {
++    return antique_threads;
++  }
+   return win::OSInfo::GetInstance()->processors();
+ }
+ 
+diff --git a/content/browser/browser_child_process_host_impl.cc b/content/browser/browser_child_process_host_impl.cc
+index 287974b..009e3a6 100644
+--- a/content/browser/browser_child_process_host_impl.cc
++++ b/content/browser/browser_child_process_host_impl.cc
+@@ -303,6 +303,8 @@ void BrowserChildProcessHostImpl::LaunchWithoutExtraCommandLineSwitches(
+   const base::CommandLine& browser_command_line =
+       *base::CommandLine::ForCurrentProcess();
+   static const char* const kForwardSwitches[] = {
++      switches::kAntiqueMemory,
++      switches::kAntiqueThreads,
+       switches::kAntiqueTimezone,
+       switches::kDisableInProcessStackTraces,
+       switches::kDisableBestEffortTasks,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index a2b89c2..21c0c23 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3953,6 +3953,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       sandbox::policy::switches::kEnableSandboxLogging,
+ #endif
+       switches::kAllowCommandLinePlugins,
++      switches::kAntiqueMemory,
++      switches::kAntiqueThreads,
+       switches::kAntiqueTimezone,
+       switches::kAllowFileAccessFromFiles,
+       switches::kAllowLoopbackInPeerConnection,
