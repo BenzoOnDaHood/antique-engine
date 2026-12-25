@@ -1,11 +1,11 @@
 # Patches from this folder, one file name per line, applied in order. Empty: unmodified Chromium.
-# Every patch has its own command line switch and changes nothing without it.
+# Every patch has its own command line switch and changes nothing without it. The first one is only for the build.
+build-any-language.patch
 timezone.patch
 webrtc-closed-udp.patch
-# Not compiled yet:
-# gpu.patch
-# chrome-look.patch
-# machine.patch
-# voices.patch
-# fonts.patch
-# screen.patch
+gpu.patch
+chrome-look.patch
+machine.patch
+voices.patch
+fonts.patch
+screen.patch

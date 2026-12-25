@@ -104,12 +104,15 @@ def generate():
 
 def fetch():
     WORK.mkdir(parents=True, exist_ok=True)
-    run('git', 'clone', '-q', '--depth=1', 'https://chromium.googlesource.com/chromium/tools/depot_tools.git', DEPOT)
+    # Safe to repeat after a failure: finished clones are kept.
+    if not (DEPOT / '.git').exists():
+        run('git', 'clone', '-q', '--depth=1', 'https://chromium.googlesource.com/chromium/tools/depot_tools.git', DEPOT)
     # The first run downloads the Python that depot_tools uses.
     run(DEPOT / 'update_depot_tools.bat', update=True)
     # Two commits: the build writes the last change into the version files and needs its parent.
-    run('git', 'clone', '-q', '-c', 'advice.detachedHead=false', '-b', VERSION, '--depth=2',
-        'https://chromium.googlesource.com/chromium/src.git', SRC)
+    if not (SRC / 'DEPS').exists():
+        run('git', 'clone', '-q', '-c', 'advice.detachedHead=false', '-b', VERSION, '--depth=2',
+            'https://chromium.googlesource.com/chromium/src.git', SRC)
     (WORK / '.gclient').write_text(GCLIENT)
     run(DEPOT / 'gclient.bat', 'sync', '--no-history', '-D')
     apply_patches()
@@ -137,10 +140,11 @@ def compile_(until_minute, jobs):
     left = lambda: None if end is None else end - time.time()
     if end is not None:
         print(f'Compiling for up to {left() / 60:.0f} min', flush=True)
-    ninja = [SRC / 'third_party' / 'ninja' / 'ninja.exe', '-j', jobs, '-C', OUT]
+    # -k 0: one error does not stop everything else.
+    ninja = [SRC / 'third_party' / 'ninja' / 'ninja.exe', '-j', jobs, '-k', 0, '-C', OUT]
     # Patched files first: a mistake in a patch shows up in hours, not in days.
     sources = [line for line in (WORK / 'patched.txt').read_text(encoding='utf8').split() if line.endswith(('.cc', '.cpp'))]
-    code = run_limited([*ninja, '-k', 0, *(f'../../{name}^' for name in sources)], left(), cwd=SRC, env=environment()) if sources else 0
+    code = run_limited([*ninja, *(f'../../{name}^' for name in sources)], left(), cwd=SRC, env=environment()) if sources else 0
     if code == 0:
         print('Patched files are compiled', flush=True)
         code = run_limited([*ninja, 'chrome', 'mini_installer'], left(), cwd=SRC, env=environment())

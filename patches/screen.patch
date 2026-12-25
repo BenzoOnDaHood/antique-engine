@@ -7,7 +7,7 @@ full screen. It follows a window that the user moves elsewhere, therefore only o
 cut to the monitor if that is smaller. Without the switch nothing changes.
 
 diff --git a/ui/display/win/screen_win.cc b/ui/display/win/screen_win.cc
-index 7413df5..07b8f46 100644
+index 7413df5c56..646069f06f 100644
 --- a/ui/display/win/screen_win.cc
 +++ b/ui/display/win/screen_win.cc
 @@ -15,6 +15,7 @@
@@ -73,8 +73,8 @@ index 7413df5..07b8f46 100644
 +}
 +
 +AntiqueScreen& GetAntiqueScreen() {
-+  static base::NoDestructor<AntiqueScreen> screen(ParseAntiqueScreen());
-+  return *screen;
++  static AntiqueScreen screen = ParseAntiqueScreen();
++  return screen;
 +}
 +
 +// The screen of the profile on a monitor. The taskbar takes as much of it as of
@@ -185,7 +185,7 @@ index 7413df5..07b8f46 100644
 +
  }  // namespace display::win
 diff --git a/ui/display/win/screen_win.h b/ui/display/win/screen_win.h
-index 3fbc8a9..710ec96 100644
+index 3fbc8a99b3..710ec9613d 100644
 --- a/ui/display/win/screen_win.h
 +++ b/ui/display/win/screen_win.h
 @@ -364,6 +364,16 @@ class DISPLAY_EXPORT ScreenWin : public Screen,
@@ -206,7 +206,7 @@ index 3fbc8a9..710ec96 100644
  
  #endif  // UI_DISPLAY_WIN_SCREEN_WIN_H_
 diff --git a/ui/display/win/screen_win_display.cc b/ui/display/win/screen_win_display.cc
-index f48e08d..baa978e 100644
+index f48e08d352..baa978eb47 100644
 --- a/ui/display/win/screen_win_display.cc
 +++ b/ui/display/win/screen_win_display.cc
 @@ -5,6 +5,7 @@
@@ -237,7 +237,7 @@ index f48e08d..baa978e 100644
    hmonitor_.reset();
  }
 diff --git a/ui/display/win/screen_win_display.h b/ui/display/win/screen_win_display.h
-index 29487e2..c023020 100644
+index 29487e2293..c023020d6c 100644
 --- a/ui/display/win/screen_win_display.h
 +++ b/ui/display/win/screen_win_display.h
 @@ -40,6 +40,11 @@ class ScreenWinDisplay final {
@@ -253,7 +253,7 @@ index 29487e2..c023020 100644
    // is received since the handle may no longer be valid.
    void InvalidateHMONITOR();
 diff --git a/ui/views/win/fullscreen_handler.cc b/ui/views/win/fullscreen_handler.cc
-index 3acc840..ca47ea8 100644
+index 3acc840fa7..ca47ea8a8c 100644
 --- a/ui/views/win/fullscreen_handler.cc
 +++ b/ui/views/win/fullscreen_handler.cc
 @@ -77,8 +77,8 @@ void FullscreenHandler::ProcessFullscreen(bool fullscreen,
@@ -286,7 +286,7 @@ index 3acc840..ca47ea8 100644
      // virtually rearranged, or otherwise changed metrics during fullscreen.
      if (monitor != saved_window_info_.monitor ||
 diff --git a/ui/views/win/hwnd_message_handler.cc b/ui/views/win/hwnd_message_handler.cc
-index 3efb15f..4ba6e34 100644
+index 3efb15f19b..4ba6e340c5 100644
 --- a/ui/views/win/hwnd_message_handler.cc
 +++ b/ui/views/win/hwnd_message_handler.cc
 @@ -1821,8 +1821,8 @@ void HWNDMessageHandler::PostProcessActivateMessage(
@@ -400,7 +400,7 @@ index 3efb15f..4ba6e34 100644
    *work_area = gfx::Rect(monitor_info.rcWork);
    return true;
 diff --git a/ui/views/win/hwnd_message_handler.h b/ui/views/win/hwnd_message_handler.h
-index 79bc13f..e514294 100644
+index 79bc13fc7a..e5142941c4 100644
 --- a/ui/views/win/hwnd_message_handler.h
 +++ b/ui/views/win/hwnd_message_handler.h
 @@ -581,6 +581,8 @@ class VIEWS_EXPORT HWNDMessageHandler : public gfx::WindowImpl,

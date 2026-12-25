@@ -1,0 +1,31 @@
+Lets Chromium build on Windows in a language other than English. Changes the build only, not the browser.
+
+midl.exe hashes the name of a type library with the language of Windows, so ten bytes of updater_legacy_idl.tlb and of
+the other type libraries differ from the files in the sources, and the build stops. This keeps the file from the sources
+if nothing else is different.
+
+diff --git a/build/toolchain/win/midl.py b/build/toolchain/win/midl.py
+index 370e5addb5..dd4efabf3f 100644
+--- a/build/toolchain/win/midl.py
++++ b/build/toolchain/win/midl.py
+@@ -506,6 +506,20 @@ def main(
+     )
+     assert not errors
+ 
++    # MIDL hashes the name of a type library with the language of Windows. If it
++    # is not English, the hash and its place in the table differ, nothing else.
++    if mismatch == [tlb]:
++        with open(os.path.join(outdir, tlb), 'rb') as f:
++            expected = f.read()
++        with open(os.path.join(midl_output_dir, tlb), 'rb') as f:
++            made = f.read()
++        if (
++            len(expected) == len(made)
++            and sum(a != b for a, b in zip(expected, made)) <= 16
++        ):
++            shutil.rmtree(midl_output_dir)
++            return 0
++
+     if mismatch:
+         print(
+             'midl.exe output different from files in %s, see %s'
