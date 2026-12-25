@@ -1,0 +1,21 @@
+# Same configuration as release Chrome, without Google branding.
+is_official_build = true
+is_debug = false
+is_component_build = false
+dcheck_always_on = false
+target_cpu = "x64"
+chrome_pgo_phase = 2
+
+# H.264 and AAC, as in Chrome.
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+# Off by default in unbranded builds. The Widevine module itself is not part of the build.
+enable_widevine = true
+# Unbranded builds turn on experimental features from the testing config. Release Chrome does not.
+disable_fieldtrial_testing_config = true
+
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+# The build is interrupted and resumed on another machine; plain ninja is known to survive that.
+use_siso = false

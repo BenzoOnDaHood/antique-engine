@@ -1,0 +1,62 @@
+name: stage
+on:
+  workflow_call:
+    inputs:
+      first: { type: boolean, default: false }
+    outputs:
+      finished: { value: '${{ jobs.stage.outputs.finished }}' }
+
+jobs:
+  stage:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 360
+    outputs:
+      finished: ${{ steps.compile.outputs.finished }}
+    defaults:
+      run: { shell: pwsh }
+    steps:
+      - name: Start the clock
+        run: |
+          "STAGE_STARTED=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+      - uses: actions/checkout@v7
+      - name: Windows SDK 10.0.28000
+        run: |
+          $include = 'C:\Program Files (x86)\Windows Kits\10\Include\10.0.28000.0'
+          if (Test-Path $include) { exit 0 }
+          Invoke-WebRequest 'https://download.microsoft.com/download/38ab8f6d-3676-4860-ae84-3361308b9d7f/KIT_BUNDLE_WINDOWSSDK_MEDIACREATION/winsdksetup.exe' -OutFile "$env:TEMP\winsdksetup.exe"
+          $p = Start-Process "$env:TEMP\winsdksetup.exe" -ArgumentList '/features OptionId.DesktopCPPx64 OptionId.DesktopCPPx86 OptionId.DesktopCPPArm64 OptionId.WindowsDesktopDebuggers OptionId.UWPCPP OptionId.SigningTools /q /norestart /ceip off' -PassThru -Wait
+          if ($p.ExitCode -or -not (Test-Path $include)) { throw "Windows SDK was not installed, code $($p.ExitCode)" }
+
+      - name: Fetch sources
+        if: inputs.first
+        run: python build.py fetch
+      - name: Download the state of the previous stage
+        if: '!inputs.first'
+        uses: actions/download-artifact@v8
+        with: { name: state, path: 'C:\state' }
+      - name: Unpack the state
+        if: '!inputs.first'
+        run: |
+          7z x C:\state\state.zip -oC:\b -y -bso0
+          if ($LASTEXITCODE) { throw '7z failed' }
+          Remove-Item C:\state -Recurse -Force
+
+      - name: Compile
+        id: compile
+        run: python build.py compile --until-minute 290
+
+      - name: Upload the browser
+        if: steps.compile.outputs.finished == 'true'
+        uses: actions/upload-artifact@v7
+        with: { name: chromium, path: 'C:\b\src\out\Release\chrome.7z', if-no-files-found: error, retention-days: 30 }
+      # The state is kept after the last stage too: a later build can start from it instead of from scratch.
+      - name: Pack the state
+        run: |
+          Get-PSDrive C | Format-Table Name, Used, Free
+          New-Item C:\state -ItemType Directory | Out-Null
+          7z a -tzip C:\state\state.zip C:\b\* -mx=3 -mtc=on -bso0
+          if ($LASTEXITCODE) { throw '7z failed' }
+          '{0:N1} GB' -f ((Get-Item C:\state\state.zip).Length / 1GB)
+      - uses: actions/upload-artifact@v7
+        with: { name: state, path: 'C:\state\state.zip', compression-level: 0, overwrite: true, if-no-files-found: error, retention-days: 7 }

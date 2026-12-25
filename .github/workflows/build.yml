@@ -1,0 +1,66 @@
+name: build
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+# A job may run for 6 hours, a full build takes longer. Each stage continues from the state of the previous one,
+# and the remaining stages are skipped as soon as the build is finished.
+jobs:
+  stage-1:
+    uses: ./.github/workflows/stage.yml
+    with: { first: true }
+  stage-2:
+    needs: stage-1
+    if: needs.stage-1.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-3:
+    needs: stage-2
+    if: needs.stage-2.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-4:
+    needs: stage-3
+    if: needs.stage-3.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-5:
+    needs: stage-4
+    if: needs.stage-4.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-6:
+    needs: stage-5
+    if: needs.stage-5.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-7:
+    needs: stage-6
+    if: needs.stage-6.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-8:
+    needs: stage-7
+    if: needs.stage-7.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-9:
+    needs: stage-8
+    if: needs.stage-8.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-10:
+    needs: stage-9
+    if: needs.stage-9.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-11:
+    needs: stage-10
+    if: needs.stage-10.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  stage-12:
+    needs: stage-11
+    if: needs.stage-11.outputs.finished == 'false'
+    uses: ./.github/workflows/stage.yml
+  unfinished:
+    needs: stage-12
+    if: needs.stage-12.outputs.finished == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Not finished after 12 stages' && exit 1
