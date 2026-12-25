@@ -1,0 +1,440 @@
+--antique-closed-udp: WebRTC as on a network whose firewall drops all UDP. For proxies that carry only TCP.
+
+Pages get host candidates with mDNS names as usual and connections inside one browser work. Nothing else leaves
+over UDP, names of STUN and TURN servers are not looked up past the proxy, mDNS names are not announced.
+TURN over TCP goes through the proxy. Use it with the default WebRTC policy, without --webrtc-ip-handling-policy.
+Without the switch nothing changes.
+
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 5e72e8f..d5da8c9 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4098,6 +4098,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kBrowserControlsShowThreshold,
+       switches::kRunAllCompositorStagesBeforeDraw,
+ 
++      network::switches::kAntiqueClosedUdp,
+       network::switches::kForcePermissionPolicyUnloadDefaultEnabled,
+       network::switches::kLocalNetworkAccessPermissionsPolicyDefaultEnabled,
+ 
+diff --git a/content/browser/service_host/utility_process_host.cc b/content/browser/service_host/utility_process_host.cc
+index 208cea4..87d1370 100644
+--- a/content/browser/service_host/utility_process_host.cc
++++ b/content/browser/service_host/utility_process_host.cc
+@@ -406,6 +406,7 @@ bool UtilityProcessHost::StartProcess() {
+   // Browser command-line switches to propagate to the utility process.
+   static const char* const kSwitchNames[] = {
+       network::switches::kAdditionalTrustTokenKeyCommitments,
++      network::switches::kAntiqueClosedUdp,
+       network::switches::kForceEffectiveConnectionType,
+       network::switches::kHostResolverRules,
+       network::switches::kHostRules,
+diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
+index ebc6e17..5bbe9eb 100644
+--- a/services/network/BUILD.gn
++++ b/services/network/BUILD.gn
+@@ -273,6 +273,8 @@ component("network_service") {
+ 
+   if (is_p2p_enabled) {
+     sources += [
++      "p2p/closed_udp.cc",
++      "p2p/closed_udp.h",
+       "p2p/socket.cc",
+       "p2p/socket.h",
+       "p2p/socket_manager.cc",
+diff --git a/services/network/mdns_responder.cc b/services/network/mdns_responder.cc
+index ad5867f..f911ff7 100644
+--- a/services/network/mdns_responder.cc
++++ b/services/network/mdns_responder.cc
+@@ -37,6 +37,7 @@
+ #include "net/dns/record_rdata.h"
+ #include "net/socket/datagram_server_socket.h"
+ #include "net/socket/udp_server_socket.h"
++#include "services/network/p2p/closed_udp.h"
+ #include "services/network/public/cpp/features.h"
+ #include "third_party/abseil-cpp/absl/strings/str_format.h"
+ 
+@@ -854,6 +855,12 @@ void MdnsResponderManager::StartIfNeeded() {
+     return;
+   }
+ 
++  if (ClosedUdp::Get()) {
++    // Names stay inside this browser, so there is nothing to listen on.
++    start_result_ = SocketHandlerStartResult::ALL_SUCCESS;
++    return;
++  }
++
+   if (!throttled_start_end_.is_null() &&
+       tick_clock_->NowTicks() < throttled_start_end_) {
+     // Attempts are throttled. Noop for now.
+@@ -1192,6 +1199,9 @@ MdnsResponder::MdnsResponder(
+ 
+ MdnsResponder::~MdnsResponder() {
+   for (const auto& name_addr_pair : name_addr_map_) {
++    if (ClosedUdp* closed_udp = ClosedUdp::Get()) {
++      closed_udp->RemoveName(name_addr_pair.first);
++    }
+     bool rv = manager_->RemoveName(name_addr_pair.first);
+     DCHECK(rv);
+   }
+@@ -1217,6 +1227,9 @@ void MdnsResponder::CreateNameForAddress(
+     bool rv = manager_->AddName(name);
+     DCHECK(rv);
+     name_addr_map_[name] = address;
++    if (ClosedUdp* closed_udp = ClosedUdp::Get()) {
++      closed_udp->AddName(name, address);
++    }
+     DCHECK(name_refcount_map_.find(name) == name_refcount_map_.end());
+     name_refcount_map_[name] = 1;
+     // RFC 6762, Section 8.3.
+@@ -1259,6 +1272,9 @@ void MdnsResponder::RemoveNameForAddress(
+   bool goodbye_scheduled = false;
+   if (refcount == 0) {
+     goodbye_scheduled = SendGoodbyePacketForNameAddressMap({*it});
++    if (ClosedUdp* closed_udp = ClosedUdp::Get()) {
++      closed_udp->RemoveName(name);
++    }
+     // The name removed should be previously owned by one instance of
+     // responders.
+     bool rv = manager_->RemoveName(name);
+diff --git a/services/network/p2p/closed_udp.cc b/services/network/p2p/closed_udp.cc
+new file mode 100644
+index 0000000..60e9890
+--- /dev/null
++++ b/services/network/p2p/closed_udp.cc
+@@ -0,0 +1,92 @@
++// Copyright 2026 The Antique Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/network/p2p/closed_udp.h"
++
++#include <algorithm>
++
++#include "base/command_line.h"
++#include "base/strings/string_util.h"
++#include "services/network/public/cpp/network_switches.h"
++
++namespace network {
++
++// static
++ClosedUdp* ClosedUdp::Get() {
++  static const bool enabled =
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kAntiqueClosedUdp);
++  if (!enabled) {
++    return nullptr;
++  }
++  static base::NoDestructor<ClosedUdp> instance;
++  return instance.get();
++}
++
++ClosedUdp::ClosedUdp() = default;
++ClosedUdp::~ClosedUdp() = default;
++
++void ClosedUdp::AddName(const std::string& name,
++                        const net::IPAddress& address) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  names_[name] = address;
++}
++
++void ClosedUdp::RemoveName(const std::string& name) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  names_.erase(name);
++}
++
++void ClosedUdp::AddSocket(const net::IPEndPoint& local_address) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  sockets_.emplace(local_address.GetFamily(), local_address.port());
++}
++
++void ClosedUdp::RemoveSocket(const net::IPEndPoint& local_address) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  const auto it =
++      sockets_.find({local_address.GetFamily(), local_address.port()});
++  if (it != sockets_.end()) {
++    sockets_.erase(it);
++  }
++}
++
++bool ClosedUdp::IsOwnSocket(const net::IPEndPoint& address) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  // Pages know the addresses of this computer only as names, so an address
++  // without a name is not one of them.
++  return sockets_.contains({address.GetFamily(), address.port()}) &&
++         std::ranges::any_of(names_, [&](const auto& name) {
++           return name.second == address.address();
++         });
++}
++
++net::IPAddressList ClosedUdp::Resolve(
++    std::string_view host_name,
++    std::optional<net::AddressFamily> family) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  const std::string name = base::ToLowerASCII(
++      base::TrimString(host_name, ".", base::TRIM_TRAILING));
++  if (name.empty()) {
++    return {};
++  }
++  if (name.ends_with(".local")) {
++    const auto it = names_.find(name);
++    if (it == names_.end() ||
++        (family && *family != net::GetAddressFamily(it->second))) {
++      return {};
++    }
++    return {it->second};
++  }
++  // Not from a range that Chrome treats as local (such as 2001:db8::/32):
++  // Local Network Access would ask the user for permission.
++  if (family == net::ADDRESS_FAMILY_IPV6) {
++    // 100::1, discard-only (RFC 6666).
++    return {net::IPAddress(0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)};
++  }
++  // TEST-NET-1 (RFC 5737).
++  return {net::IPAddress(192, 0, 2, 1)};
++}
++
++}  // namespace network
+diff --git a/services/network/p2p/closed_udp.h b/services/network/p2p/closed_udp.h
+new file mode 100644
+index 0000000..5c44794
+--- /dev/null
++++ b/services/network/p2p/closed_udp.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Antique Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef SERVICES_NETWORK_P2P_CLOSED_UDP_H_
++#define SERVICES_NETWORK_P2P_CLOSED_UDP_H_
++
++#include <map>
++#include <optional>
++#include <set>
++#include <string>
++#include <string_view>
++#include <utility>
++
++#include "base/no_destructor.h"
++#include "base/sequence_checker.h"
++#include "net/base/address_family.h"
++#include "net/base/ip_address.h"
++#include "net/base/ip_endpoint.h"
++
++namespace network {
++
++// The state behind --antique-closed-udp. A proxy that carries only TCP cannot
++// carry WebRTC over UDP, and sending it directly would show the real IP
++// address. With the switch the network looks like one whose firewall drops UDP:
++//
++// - UDP packets of WebRTC reach only sockets of this browser. Two connections
++//   of one page still work, everything else is dropped without an error.
++// - Names of STUN and TURN servers are not looked up: DNS would go around the
++//   proxy. TURN over TCP goes through the proxy and sends the name to it.
++// - mDNS names (<uuid>.local) are resolved only inside this browser, and
++//   nothing is announced to the local network. Otherwise a page could find out
++//   that two profiles run on one computer.
++//
++// Lives in the network service and is used only on its main sequence.
++class ClosedUdp {
++ public:
++  // Returns null without the switch.
++  static ClosedUdp* Get();
++
++  ClosedUdp(const ClosedUdp&) = delete;
++  ClosedUdp& operator=(const ClosedUdp&) = delete;
++
++  // mDNS names given to pages instead of the addresses of this computer.
++  void AddName(const std::string& name, const net::IPAddress& address);
++  void RemoveName(const std::string& name);
++
++  // Sockets of WebRTC in this browser.
++  void AddSocket(const net::IPEndPoint& local_address);
++  void RemoveSocket(const net::IPEndPoint& local_address);
++
++  // Whether `address` belongs to a socket of WebRTC in this browser.
++  bool IsOwnSocket(const net::IPEndPoint& address) const;
++
++  // Stands in for DNS and mDNS. Any other name gets an address that nobody
++  // has, so that requests to it time out.
++  net::IPAddressList Resolve(std::string_view host_name,
++                             std::optional<net::AddressFamily> family) const;
++
++ private:
++  friend class base::NoDestructor<ClosedUdp>;
++
++  // Address family and port. Sockets are usually bound to all addresses.
++  using SocketKey = std::pair<net::AddressFamily, uint16_t>;
++
++  ClosedUdp();
++  ~ClosedUdp();
++
++  std::map<std::string, net::IPAddress, std::less<>> names_;
++  std::multiset<SocketKey> sockets_;
++  SEQUENCE_CHECKER(sequence_checker_);
++};
++
++}  // namespace network
++
++#endif  // SERVICES_NETWORK_P2P_CLOSED_UDP_H_
+diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
+index ecebfc3..c6d8ec0 100644
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -32,6 +32,7 @@
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "net/url_request/url_request_context.h"
+ #include "net/url_request/url_request_context_getter.h"
++#include "services/network/p2p/closed_udp.h"
+ #include "services/network/p2p/socket.h"
+ #include "services/network/proxy_resolving_client_socket_factory.h"
+ #include "services/network/public/cpp/p2p_param_traits.h"
+@@ -406,6 +407,10 @@ void P2PSocketManager::GetHostAddress(
+     std::optional<net::AddressFamily> address_family,
+     bool enable_mdns,
+     mojom::P2PSocketManager::GetHostAddressCallback callback) {
++  if (const ClosedUdp* closed_udp = ClosedUdp::Get()) {
++    std::move(callback).Run(closed_udp->Resolve(host_name, address_family));
++    return;
++  }
+   if (dns_requests_.size() >= kMaxSimultaneousDnsRequests) {
+     LOG(WARNING) << "Too many concurrent DNS requests";
+     std::move(callback).Run(net::IPAddressList());
+diff --git a/services/network/p2p/socket_udp.cc b/services/network/p2p/socket_udp.cc
+index cfd4e3d..cbbfc97 100644
+--- a/services/network/p2p/socket_udp.cc
++++ b/services/network/p2p/socket_udp.cc
+@@ -20,6 +20,7 @@
+ #include "net/base/net_errors.h"
+ #include "net/base/port_util.h"
+ #include "net/log/net_log_source.h"
++#include "services/network/p2p/closed_udp.h"
+ #include "services/network/p2p/socket_throttler.h"
+ #include "services/network/public/cpp/p2p_socket_type.h"
+ #include "services/network/public/mojom/p2p.mojom.h"
+@@ -228,6 +229,9 @@ P2PSocketUdp::P2PSocketUdp(
+                    devtools_token) {}
+ 
+ P2PSocketUdp::~P2PSocketUdp() {
++  if (closed_udp_address_) {
++    ClosedUdp::Get()->RemoveSocket(*closed_udp_address_);
++  }
+   if (interceptor_) {
+     interceptor_->UnregisterSocket(this);
+   }
+@@ -291,6 +295,10 @@ void P2PSocketUdp::Init(
+     return;
+   }
+   VLOG(1) << "Local address: " << address.ToString();
++  if (ClosedUdp* closed_udp = ClosedUdp::Get()) {
++    closed_udp->AddSocket(address);
++    closed_udp_address_ = address;
++  }
+ 
+   // NOTE: Remote address will be same as what renderer provided.
+   client_->SocketCreated(address, remote_address.ip_address);
+@@ -358,6 +366,9 @@ void P2PSocketUdp::MaybeDrainReceivedPackets(bool force) {
+ 
+ bool P2PSocketUdp::HandleReadResult(int result) {
+   if (result > 0) {
++    if (closed_udp_address_ && !ClosedUdp::Get()->IsOwnSocket(recv_address_)) {
++      return true;
++    }
+     auto data = recv_buffer_->first(static_cast<size_t>(result));
+ 
+     if (!connected_peers_.contains(recv_address_)) {
+@@ -460,6 +471,13 @@ bool P2PSocketUdp::DoSend(P2PPendingPacket packet) {
+     }
+   }
+ 
++  if (closed_udp_address_ && !ClosedUdp::Get()->IsOwnSocket(packet.to)) {
++    // The packet is lost on the way, as behind a firewall.
++    send_completions_.emplace_back(packet.id, packet.packet_options.packet_id,
++                                   send_time_ms);
++    return true;
++  }
++
+   TRACE_EVENT_BEGIN("p2p", "UdpAsyncSendTo", perfetto::Track(packet.id), "size",
+                     packet.size);
+ 
+diff --git a/services/network/p2p/socket_udp.h b/services/network/p2p/socket_udp.h
+index c72c9a7..f912515 100644
+--- a/services/network/p2p/socket_udp.h
++++ b/services/network/p2p/socket_udp.h
+@@ -9,6 +9,7 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <vector>
+ 
+@@ -166,6 +167,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) P2PSocketUdp final : public P2PSocket {
+   std::unique_ptr<net::DatagramServerSocket> socket_;
+   scoped_refptr<net::IOBuffer> recv_buffer_;
+   net::IPEndPoint recv_address_;
++  // Set only with --antique-closed-udp.
++  std::optional<net::IPEndPoint> closed_udp_address_;
+ 
+   // Data of `pending_received_packets_` are raw pointers to buffers in
+   // `pending_receive_buffers_`.
+diff --git a/services/network/public/cpp/network_switches.cc b/services/network/public/cpp/network_switches.cc
+index 4b65bff..0cd8f35 100644
+--- a/services/network/public/cpp/network_switches.cc
++++ b/services/network/public/cpp/network_switches.cc
+@@ -6,6 +6,11 @@
+ 
+ namespace network::switches {
+ 
++// WebRTC works as on a network whose firewall drops all UDP: pages get the same
++// candidates as usual, except those that need an answer from outside. See
++// services/network/p2p/closed_udp.h.
++const char kAntiqueClosedUdp[] = "antique-closed-udp";
++
+ // Forces Network Quality Estimator (NQE) to return a specific effective
+ // connection type.
+ const char kForceEffectiveConnectionType[] = "force-effective-connection-type";
+diff --git a/services/network/public/cpp/network_switches.h b/services/network/public/cpp/network_switches.h
+index b490566..0acb6d2 100644
+--- a/services/network/public/cpp/network_switches.h
++++ b/services/network/public/cpp/network_switches.h
+@@ -12,6 +12,8 @@ namespace network {
+ 
+ namespace switches {
+ 
++COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
++extern const char kAntiqueClosedUdp[];
+ COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+ extern const char kForceEffectiveConnectionType[];
+ COMPONENT_EXPORT(NETWORK_CPP_FLAGS_AND_SWITCHES)
+diff --git a/third_party/blink/renderer/platform/p2p/filtering_network_manager.cc b/third_party/blink/renderer/platform/p2p/filtering_network_manager.cc
+index d9b3eb4..91ff056 100644
+--- a/third_party/blink/renderer/platform/p2p/filtering_network_manager.cc
++++ b/third_party/blink/renderer/platform/p2p/filtering_network_manager.cc
+@@ -6,10 +6,12 @@
+ 
+ #include <utility>
+ 
++#include "base/command_line.h"
+ #include "base/location.h"
+ #include "base/logging.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "media/base/media_permission.h"
++#include "services/network/public/cpp/network_switches.h"
+ #include "third_party/blink/renderer/platform/p2p/ipc_network_manager.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ 
+@@ -157,8 +159,12 @@ void FilteringNetworkManager::OnPermissionStatus(bool granted) {
+ 
+   --pending_permission_checks_;
+ 
+-  if (granted)
++  // Pages that may use the camera or microphone normally get the addresses of
++  // this computer instead of mDNS names. They are the same in all profiles.
++  if (granted && !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                     network::switches::kAntiqueClosedUdp)) {
+     set_enumeration_permission(ENUMERATION_ALLOWED);
++  }
+ 
+   // If the IP permission status changed *and* we have an up-to-date network
+   // list, fire a network change event.

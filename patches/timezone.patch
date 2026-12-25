@@ -1,0 +1,346 @@
+--antique-timezone=Europe/Berlin: the time zone of the profile in every process.
+
+ICU gets the zone right after it is initialized, before any script runs. Time::LocalExplode() and
+Time::FromLocalExploded() use the same zone: document.lastModified is made with them. A change of the
+time zone in Windows is ignored. Without the switch nothing changes.
+
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index 76fb572..3a3555a 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1943,6 +1943,7 @@ component("base") {
+       "threading/platform_thread_win.cc",
+       "threading/platform_thread_win.h",
+       "threading/thread_local_storage_win.cc",
++      "time/local_time_offset_win.h",
+       "time/time_win.cc",
+       "timer/hi_res_timer_manager_win.cc",
+       "win/access_control_list.cc",
+diff --git a/base/i18n/base_i18n_switches.cc b/base/i18n/base_i18n_switches.cc
+index 4394aa4..37baf09 100644
+--- a/base/i18n/base_i18n_switches.cc
++++ b/base/i18n/base_i18n_switches.cc
+@@ -6,6 +6,11 @@
+ 
+ namespace switches {
+ 
++// IANA time zone of the profile, for example Europe/Berlin. All processes use
++// it instead of the time zone of Windows. The browser does not start with an
++// unknown zone.
++const char kAntiqueTimezone[] = "antique-timezone";
++
+ // Force the UI to a specific direction. Valid values are "ltr" (left-to-right)
+ // and "rtl" (right-to-left).
+ const char kForceUIDirection[] = "force-ui-direction";
+diff --git a/base/i18n/base_i18n_switches.h b/base/i18n/base_i18n_switches.h
+index 809b0bf..f482f72 100644
+--- a/base/i18n/base_i18n_switches.h
++++ b/base/i18n/base_i18n_switches.h
+@@ -9,6 +9,8 @@
+ 
+ namespace switches {
+ 
++BASE_I18N_EXPORT extern const char kAntiqueTimezone[];
++
+ BASE_I18N_EXPORT extern const char kForceUIDirection[];
+ BASE_I18N_EXPORT extern const char kForceTextDirection[];
+ 
+diff --git a/base/i18n/icu_util.cc b/base/i18n/icu_util.cc
+index ebcbcaa..e871fc4 100644
+--- a/base/i18n/icu_util.cc
++++ b/base/i18n/icu_util.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "base/i18n/icu_util.h"
+ 
++#include "base/i18n/base_i18n_switches.h"
+ #include "base/i18n/icubridge/default_icu_locale.h"
+ #include "base/i18n/language_tag.h"
+ #include "build/build_config.h"
+@@ -17,6 +18,7 @@
+ #include <memory>
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/debug/alias.h"
+@@ -37,6 +39,7 @@
+ #include "base/task/task_traits.h"
+ #include "base/task/thread_pool.h"
+ #include "base/threading/scoped_blocking_call.h"
++#include "base/time/time.h"
+ #include "build/chromecast_buildflags.h"
+ #include "third_party/icu/source/common/unicode/putil.h"
+ #include "third_party/icu/source/common/unicode/uclean.h"
+@@ -59,14 +62,13 @@
+ #include "base/fuchsia/intl_profile_watcher.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
+-#include "third_party/icu/source/common/unicode/unistr.h"
++#if BUILDFLAG(IS_WIN)
++#include "base/time/local_time_offset_win.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
+-    BUILDFLAG(IS_CHROMEOS) || (BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CASTOS))
++#include "third_party/icu/source/common/unicode/unistr.h"
++
+ #include "third_party/icu/source/i18n/unicode/timezone.h"
+-#endif
+ 
+ namespace base::i18n {
+ 
+@@ -320,10 +322,51 @@ bool InitializeICUFromDataFile() {
+ }
+ #endif  // (ICU_UTIL_DATA_IMPL == ICU_UTIL_DATA_FILE)
+ 
++#if BUILDFLAG(IS_WIN)
++TimeDelta GetIcuLocalTimeOffset(Time time, bool is_local) {
++  std::unique_ptr<icu::TimeZone> zone(icu::TimeZone::createDefault());
++  int32_t raw_offset = 0;
++  int32_t dst_offset = 0;
++  UErrorCode status = U_ZERO_ERROR;
++  zone->getOffset(time.InMillisecondsFSinceUnixEpochIgnoringNull(), is_local,
++                  raw_offset, dst_offset, status);
++  return U_SUCCESS(status) ? Milliseconds(raw_offset + dst_offset)
++                           : TimeDelta();
++}
++#endif  // BUILDFLAG(IS_WIN)
++
++// Sets the time zone from --antique-timezone. This runs in every process before
++// any script does, so pages never see the time zone of Windows.
++bool InitializeIcuTimeZoneFromCommandLine() {
++  if (!CommandLine::InitializedForCurrentProcess()) {
++    return false;
++  }
++  const std::string zone_id =
++      CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          switches::kAntiqueTimezone);
++  if (zone_id.empty()) {
++    return false;
++  }
++  std::unique_ptr<icu::TimeZone> zone(
++      icu::TimeZone::createTimeZone(icu::UnicodeString::fromUTF8(zone_id)));
++  if (*zone == icu::TimeZone::getUnknown()) {
++    LOG(FATAL) << "Unknown time zone: " << zone_id;
++  }
++  icu::TimeZone::adoptDefault(zone.release());
++#if BUILDFLAG(IS_WIN)
++  SetLocalTimeOffsetFunction(&GetIcuLocalTimeOffset);
++#endif  // BUILDFLAG(IS_WIN)
++  return true;
++}
++
+ // Explicitly initialize ICU's time zone if necessary.
+ // On some platforms, the time zone must be explicitly initialized zone rather
+ // than relying on ICU's internal initialization.
+ void InitializeIcuTimeZone() {
++  if (InitializeIcuTimeZoneFromCommandLine()) {
++    return;
++  }
++
+ #if BUILDFLAG(IS_FUCHSIA)
+   // The platform-specific mechanisms used by ICU's detectHostTimeZone() to
+   // determine the default time zone will not work on Fuchsia. Therefore,
+diff --git a/base/i18n/timezone.cc b/base/i18n/timezone.cc
+index 8538a86..e236e12 100644
+--- a/base/i18n/timezone.cc
++++ b/base/i18n/timezone.cc
+@@ -9,7 +9,9 @@
+ #include <string>
+ 
+ #include "base/check.h"
++#include "base/command_line.h"
+ #include "base/features.h"
++#include "base/i18n/base_i18n_switches.h"
+ #include "base/i18n/icu4c_tag_converter.h"  // nogncheck
+ #include "base/i18n/language_tag.h"
+ #include "base/i18n/unicodestring.h"
+@@ -118,7 +120,12 @@ TimeZone TimeZone::Unknown() {
+ 
+ // static
+ TimeZone TimeZone::DetectHostTimeZone() {
+-  std::unique_ptr<icu::TimeZone> zone(icu::TimeZone::detectHostTimeZone());
++  const bool from_command_line =
++      CommandLine::InitializedForCurrentProcess() &&
++      CommandLine::ForCurrentProcess()->HasSwitch(switches::kAntiqueTimezone);
++  std::unique_ptr<icu::TimeZone> zone(from_command_line
++                                          ? icu::TimeZone::createDefault()
++                                          : icu::TimeZone::detectHostTimeZone());
+   return TimeZone(std::make_unique<Impl>(std::move(zone)));
+ }
+ 
+diff --git a/base/time/local_time_offset_win.h b/base/time/local_time_offset_win.h
+new file mode 100644
+index 0000000..5e2ccc0
+--- /dev/null
++++ b/base/time/local_time_offset_win.h
+@@ -0,0 +1,24 @@
++// Copyright 2026 The Antique Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef BASE_TIME_LOCAL_TIME_OFFSET_WIN_H_
++#define BASE_TIME_LOCAL_TIME_OFFSET_WIN_H_
++
++#include "base/base_export.h"
++#include "base/time/time.h"
++
++namespace base {
++
++// Returns the offset of local time from UTC at `time`. `time` itself is local
++// if `is_local` is true and UTC otherwise.
++using LocalTimeOffsetFunction = TimeDelta (*)(Time time, bool is_local);
++
++// Makes Time::LocalExplode() and Time::FromLocalExploded() use `function`
++// instead of the time zone of Windows. //base cannot depend on ICU, so the
++// function comes from //base:i18n.
++BASE_EXPORT void SetLocalTimeOffsetFunction(LocalTimeOffsetFunction function);
++
++}  // namespace base
++
++#endif  // BASE_TIME_LOCAL_TIME_OFFSET_WIN_H_
+diff --git a/base/time/time_win.cc b/base/time/time_win.cc
+index e0056dc..da8b076 100644
+--- a/base/time/time_win.cc
++++ b/base/time/time_win.cc
+@@ -51,6 +51,7 @@
+ #include "base/rand_util.h"
+ #include "base/synchronization/lock.h"
+ #include "base/threading/platform_thread.h"
++#include "base/time/local_time_offset_win.h"
+ #include "base/time/time_override.h"
+ #include "build/build_config.h"
+ 
+@@ -58,6 +59,8 @@ namespace base {
+ 
+ namespace {
+ 
++std::atomic<LocalTimeOffsetFunction> g_local_time_offset_function{nullptr};
++
+ // From MSDN, FILETIME "Contains a 64-bit value representing the number of
+ // 100-nanosecond intervals since January 1, 1601 (UTC)."
+ int64_t FileTimeToMicroseconds(const FILETIME& ft) {
+@@ -290,6 +293,10 @@ bool Time::ActivateHighResolutionTimer(bool activating) {
+   return true;
+ }
+ 
++void SetLocalTimeOffsetFunction(LocalTimeOffsetFunction function) {
++  g_local_time_offset_function.store(function, std::memory_order_relaxed);
++}
++
+ // static
+ // See if the timer interrupt interval has been set to the lowest value.
+ bool Time::IsHighResolutionTimerInUse() {
+@@ -301,6 +308,18 @@ bool Time::IsHighResolutionTimerInUse() {
+ 
+ // static
+ bool Time::FromExploded(bool is_local, const Exploded& exploded, Time* time) {
++  if (const auto offset =
++          g_local_time_offset_function.load(std::memory_order_relaxed);
++      is_local && offset) {
++    Time local;
++    if (!FromExploded(/*is_local=*/false, exploded, &local)) {
++      *time = Time(0);
++      return false;
++    }
++    *time = local - offset(local, /*is_local=*/true);
++    return true;
++  }
++
+   // Create the system struct representing our exploded time. It will either be
+   // in local time or UTC.If casting from int to WORD results in overflow,
+   // fail and return Time(0).
+@@ -333,6 +352,13 @@ bool Time::FromExploded(bool is_local, const Exploded& exploded, Time* time) {
+ }
+ 
+ void Time::Explode(bool is_local, Exploded* exploded) const {
++  if (const auto offset =
++          g_local_time_offset_function.load(std::memory_order_relaxed);
++      is_local && offset) {
++    (*this + offset(*this, /*is_local=*/false)).UTCExplode(exploded);
++    return;
++  }
++
+   if (!CanConvertToFileTime(us_)) {
+     // We are not able to convert it to FILETIME.
+     *exploded = Exploded();
+diff --git a/content/browser/browser_child_process_host_impl.cc b/content/browser/browser_child_process_host_impl.cc
+index 7bda27d..287974b 100644
+--- a/content/browser/browser_child_process_host_impl.cc
++++ b/content/browser/browser_child_process_host_impl.cc
+@@ -13,6 +13,7 @@
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
++#include "base/i18n/base_i18n_switches.h"
+ #include "base/lazy_instance.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -302,6 +303,7 @@ void BrowserChildProcessHostImpl::LaunchWithoutExtraCommandLineSwitches(
+   const base::CommandLine& browser_command_line =
+       *base::CommandLine::ForCurrentProcess();
+   static const char* const kForwardSwitches[] = {
++      switches::kAntiqueTimezone,
+       switches::kDisableInProcessStackTraces,
+       switches::kDisableBestEffortTasks,
+       switches::kIPCConnectionTimeout,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index a9e7322..5e72e8f 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -33,6 +33,7 @@
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
++#include "base/i18n/base_i18n_switches.h"
+ #include "base/i18n/language_tag.h"
+ #include "base/location.h"
+ #include "base/logging.h"
+@@ -3949,6 +3950,7 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       sandbox::policy::switches::kEnableSandboxLogging,
+ #endif
+       switches::kAllowCommandLinePlugins,
++      switches::kAntiqueTimezone,
+       switches::kAllowFileAccessFromFiles,
+       switches::kAllowLoopbackInPeerConnection,
+       switches::kAudioBufferSize,
+diff --git a/services/device/time_zone_monitor/BUILD.gn b/services/device/time_zone_monitor/BUILD.gn
+index f2e607d..aa711c3 100644
+--- a/services/device/time_zone_monitor/BUILD.gn
++++ b/services/device/time_zone_monitor/BUILD.gn
+@@ -20,6 +20,7 @@ source_set("time_zone_monitor") {
+ 
+   deps = [
+     "//base",
++    "//base:i18n",
+     "//build:chromecast_buildflags",
+     "//mojo/public/cpp/bindings",
+     "//third_party/icu",
+diff --git a/services/device/time_zone_monitor/time_zone_monitor.cc b/services/device/time_zone_monitor/time_zone_monitor.cc
+index 5851ef7..2fd9a5b 100644
+--- a/services/device/time_zone_monitor/time_zone_monitor.cc
++++ b/services/device/time_zone_monitor/time_zone_monitor.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "services/device/time_zone_monitor/time_zone_monitor.h"
+ 
++#include "base/command_line.h"
++#include "base/i18n/base_i18n_switches.h"
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/trace_event/trace_event.h"
+@@ -55,6 +57,11 @@ void TimeZoneMonitor::UpdateIcuAndNotifyClients(
+ 
+ // static
+ std::unique_ptr<icu::TimeZone> TimeZoneMonitor::DetectHostTimeZoneFromIcu() {
++  // The time zone of the profile stays when the time zone of Windows changes.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kAntiqueTimezone)) {
++    return base::WrapUnique(icu::TimeZone::createDefault());
++  }
+   return base::WrapUnique(icu::TimeZone::detectHostTimeZone());
+ }
+ 

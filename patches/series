@@ -1,1 +1,4 @@
 # Patches from this folder, one file name per line, applied in order. Empty: unmodified Chromium.
+# Every patch has its own command line switch and changes nothing without it.
+timezone.patch
+webrtc-closed-udp.patch

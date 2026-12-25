@@ -1,8 +1,14 @@
 name: build
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      state_run:
+        description: Continue from the state of this run (its id) with the current patches. Empty means from scratch
+        default: ''
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: build
@@ -13,7 +19,7 @@ concurrency:
 jobs:
   stage-1:
     uses: ./.github/workflows/stage.yml
-    with: { first: true }
+    with: { first: true, state_run: '${{ inputs.state_run }}' }
   stage-2:
     needs: stage-1
     if: needs.stage-1.outputs.finished == 'false'

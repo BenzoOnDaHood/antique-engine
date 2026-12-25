@@ -3,6 +3,7 @@ on:
   workflow_call:
     inputs:
       first: { type: boolean, default: false }
+      state_run: { type: string, default: '' }
     outputs:
       finished: { value: '${{ jobs.stage.outputs.finished }}' }
 
@@ -32,18 +33,25 @@ jobs:
           if ($p.ExitCode -or -not (Test-Path $include)) { throw "Windows SDK was not installed, code $($p.ExitCode)" }
 
       - name: Fetch sources
-        if: inputs.first
+        if: inputs.first && !inputs.state_run
         run: python build.py fetch
       - name: Download the state of the previous stage
         if: '!inputs.first'
         uses: actions/download-artifact@v8
         with: { name: state, path: 'D:\state' }
+      - name: Download the state of another run
+        if: inputs.state_run
+        uses: actions/download-artifact@v8
+        with: { name: state, path: 'D:\state', run-id: '${{ inputs.state_run }}', github-token: '${{ github.token }}' }
       - name: Unpack the state
-        if: '!inputs.first'
+        if: '!inputs.first || inputs.state_run'
         run: |
           7z x D:\state\state.zip -oD:\b -y -bso0
           if ($LASTEXITCODE) { throw '7z failed' }
           Remove-Item D:\state -Recurse -Force
+      - name: Apply the current patches
+        if: inputs.state_run
+        run: python build.py patch
 
       - name: Compile
         id: compile
@@ -53,13 +61,17 @@ jobs:
         if: steps.compile.outputs.finished == 'true'
         uses: actions/upload-artifact@v7
         with: { name: chromium, path: 'D:\b\src\out\Release\chrome.7z', if-no-files-found: error, retention-days: 30 }
-      # The state is kept after the last stage too: a later build can start from it instead of from scratch.
+      # The state is kept after the last stage and after an error too: a later build can start from it instead of
+      # from scratch, see state_run.
       - name: Pack the state
+        if: ${{ !cancelled() && steps.compile.outcome != 'skipped' }}
         run: |
           Get-PSDrive C, D | Format-Table Name, Used, Free
           New-Item D:\state -ItemType Directory | Out-Null
           7z a -tzip D:\state\state.zip D:\b\* -mx=3 -mtc=on -bso0
           if ($LASTEXITCODE) { throw '7z failed' }
           '{0:N1} GB' -f ((Get-Item D:\state\state.zip).Length / 1GB)
-      - uses: actions/upload-artifact@v7
+      - name: Upload the state
+        if: ${{ !cancelled() && steps.compile.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
         with: { name: state, path: 'D:\state\state.zip', compression-level: 0, overwrite: true, if-no-files-found: error, retention-days: 7 }
