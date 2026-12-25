@@ -5,8 +5,13 @@ The name and the id are changed in ANGLE, where Chromium gets them, so pages sti
 text of webglcontextcreationerror has the same id. sin, cos and tan (and tanh in WebGPU) are replaced in the text that
 goes to the HLSL compiler; WEBGL_debug_shaders shows the shader without them. A software adapter keeps its own name.
 
-shader-f16, which NVIDIA cards have since Turing and Pascal does not, is not here yet. Compiled shaders are cached in
-the profile, so the switches of a profile must not change. Without the switches nothing changes.
+NVIDIA cards have shader-f16 since Turing, Pascal does not. With --antique-gpu-math=turing such a card gets the feature:
+Tint prints float for f16 and calls functions from shaders/nvidia_turing_f16.hlsl that round like the newer cards. It is
+slower. Known differences: DXC does not merge constants (x * 0.1h * 0.3h) as it does for real f16, and f16 in workgroup
+memory takes twice the space, so a shader that needs more than 16 KB of it does not compile.
+
+Compiled shaders are cached in the profile, so the switches of a profile must not change. Without the switches nothing
+changes.
 
 The table for sin, cos, tan and tanh is from PantheonSim, Apache License 2.0, see shaders/ and third_party/pantheonsim.
 
@@ -394,10 +399,10 @@ index 5d35a35..cb62da1 100644
    } else {
 diff --git a/third_party/dawn/src/dawn/native/d3d/AntiqueGpu.h b/third_party/dawn/src/dawn/native/d3d/AntiqueGpu.h
 new file mode 100644
-index 0000000..bb308e0
+index 0000000..acd6cea
 --- /dev/null
 +++ b/third_party/dawn/src/dawn/native/d3d/AntiqueGpu.h
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,467 @@
 +// Shader functions of the graphics card of an Antique profile, see gpu/config/gpu_switches.cc.
 +
 +#ifndef SRC_DAWN_NATIVE_D3D_ANTIQUEGPU_H_
@@ -531,20 +536,333 @@ index 0000000..bb308e0
 +#line 1
 +)hlsl";
 +
-+// Text for the HLSL compiler. Dawn does not see the command line of Chromium, so it is read from the process.
-+inline void AddAntiqueMath(std::string* hlsl, bool isDXC) {
++constexpr char kAntiqueTuringF16[] = R"hlsl(// 16-bit floats of NVIDIA cards since Turing for cards that only have 32-bit ones. Comes after nvidia_turing_trig.hlsl
++// and nvidia_turing_tanh.hlsl, only for DXC. Tint prints float for f16 and calls these functions.
++//
++// Every value is a 32-bit float that a 16-bit one can hold. The card rounds sums, products and most functions to the
++// nearest value, and drops the low bits of sqrt, exp2, log2 and tanh. The rest is what DXC makes of the HLSL functions.
++float antique_f16_round(float x) {
++  uint bits = asuint(x), sign = bits & 0x80000000, a = bits & 0x7fffffff, r = (a + 0xfff + ((a >> 13) & 1)) & 0xffffe000;
++  precise float up = asfloat(a) + 0.5, tiny = up - 0.5;  // Leaves multiples of 2^-24.
++  if (a < 0x38800000) r = asuint(tiny);
++  if (a >= 0x477ff000) r = 0x7f800000;
++  if (a > 0x7f800000) { r = 0x7fffffff; sign = 0; }
++  return asfloat(r | sign);
++}
++float antique_f16_cut(float x) {
++  uint a = asuint(x) & 0x7fffffff;
++  float r = f16tof32(f32tof16(x));
++  if (a >= 0x47800000) r = x > 0 ? asfloat(0x7f800000) : asfloat(0xff800000);
++  if (a > 0x7f800000) r = asfloat(0x7fffffff);
++  return r;
++}
++// a * b + c with one rounding. If the sum of floats is not exact, its last bit is made odd, then the second rounding is right.
++float antique_f16_mad(float a, float b, float c) {
++  precise float p = a * b, s = p + c, d = s - p, lost = (p - (s - d)) + (c - d);
++  uint bits = asuint(s);
++  if (abs(lost) > 0 && (bits & 1) == 0) bits = (lost > 0) == (s > 0) ? bits + 1 : bits - 1;
++  return antique_f16_round(asfloat(bits));
++}
++
++// To f32: a NaN loses its bits, as on the card.
++float antique_f16_widen(float x) { return (asuint(x) & 0x7fffffff) > 0x7f800000 ? asfloat(0x7fffffff) : x; }
++uint antique_f16_asuint16(float x) {
++  uint bits = asuint(x);
++  return (bits & 0x7fffffff) > 0x7f800000 ? ((bits >> 16) & 0x8000) | 0x7c00 | ((bits >> 13) & 0x3ff) : f32tof16(x);
++}
++float antique_f16_asfloat16(uint h) {
++  return (h & 0x7fff) > 0x7c00 ? asfloat(((h & 0x8000) << 16) | 0x7f800000 | ((h & 0x3ff) << 13)) : f16tof32(h & 0xffff);
++}
++
++float antique_f16_sin(float x) { return antique_f16_round(sin(x)); }
++float antique_f16_cos(float x) { return antique_f16_round(cos(x)); }
++float antique_f16_tan(float x) { return antique_f16_round(tan(x)); }
++float antique_f16_asin(float x) { return antique_f16_round(asin(x)); }
++float antique_f16_acos(float x) { return antique_f16_round(acos(x)); }
++float antique_f16_atan(float x) { return antique_f16_round(atan(x)); }
++float antique_f16_sinh(float x) { return antique_f16_round(sinh(x)); }
++float antique_f16_cosh(float x) { return antique_f16_round(cosh(x)); }
++float antique_f16_tanh(float x) { return antique_f16_cut(tanh(x)); }
++float antique_f16_sqrt(float x) { return antique_f16_cut(sqrt(x)); }
++float antique_f16_rsqrt(float x) { return antique_f16_cut(rsqrt(x)); }
++float antique_f16_exp2(float x) { return antique_f16_cut(exp2(x)); }
++float antique_f16_log2(float x) { return antique_f16_cut(log2(x)); }
++float antique_f16_exp(float x) { return antique_f16_exp2(antique_f16_round(x * 1.4423828125)); }
++float antique_f16_log(float x) { return antique_f16_round(antique_f16_log2(x) * 0.693359375); }
++float antique_f16_frac(float x) { return antique_f16_round(frac(x)); }
++
++float antique_f16_divide(float a, float b) { return antique_f16_round(a * antique_f16_round(1.0 / b)); }
++float antique_f16_pow(float a, float b) { return antique_f16_exp2(antique_f16_round(antique_f16_log2(a) * b)); }
++float antique_f16_atan2(float y, float x) {
++  float a = antique_f16_atan(antique_f16_divide(y, x)), r = a;
++  if (x < 0 && y >= 0) r = antique_f16_round(a + 3.140625);
++  if (x < 0 && y < 0) r = antique_f16_round(a - 3.140625);
++  if (x == 0 && y < 0) r = -1.5703125;
++  if (x == 0 && y >= 0) r = 1.5703125;
++  return r;
++}
++float antique_f16_ldexp(float x, int e) { return antique_f16_round(antique_f16_exp2(antique_f16_round(float(e))) * x); }
++float antique_f16_lerp(float a, float b, float c) {
++  return antique_f16_round(antique_f16_round(antique_f16_round(b - a) * c) + a);
++}
++float antique_f16_smoothstep(float low, float high, float x) {
++  float s = saturate(antique_f16_divide(antique_f16_round(x - low), antique_f16_round(high - low)));
++  return antique_f16_round(antique_f16_round(s * s) * antique_f16_round(3.0 - antique_f16_round(s * 2.0)));
++}
++
++// Sums over a subgroup: pairs at the distance of 16, 8, 4, 2 and 1 lanes if all lanes are active, otherwise each lane
++// adds what the lanes 1, 2, 4... active ones before it have.
++float antique_f16_fold(bool product, float a, float b) { return antique_f16_round(product ? a * b : a + b); }
++int antique_f16_highest(uint4 mask) {
++  return mask.w ? 96 + int(firstbithigh(mask.w)) : mask.z ? 64 + int(firstbithigh(mask.z)) :
++         mask.y ? 32 + int(firstbithigh(mask.y)) : mask.x ? int(firstbithigh(mask.x)) : -1;
++}
++float antique_f16_scan(bool product, bool exclusive, float x) {
++  uint lane = WaveGetLaneIndex();
++  uint4 before = WaveActiveBallot(true);
++  for (uint i = 0; i < 4; i++) before[i] &= lane >= i * 32 + 32 ? 0xffffffff : lane <= i * 32 ? 0 : (1u << (lane - i * 32)) - 1;
++  int from = antique_f16_highest(before);
++  if (exclusive) {
++    float previous = WaveReadLaneAt(x, from < 0 ? lane : uint(from));
++    x = from < 0 ? (product ? 1.0 : 0.0) : previous;
++  }
++  for (uint d = 1; d < WaveGetLaneCount(); d *= 2) {
++    uint source = from < 0 ? lane : uint(from);
++    float value = WaveReadLaneAt(x, source);
++    int next = WaveReadLaneAt(from, source);
++    if (from >= 0) x = antique_f16_fold(product, x, value);
++    from = next;
++  }
++  return x;
++}
++float antique_f16_reduce(bool product, float x) {
++  uint lanes = WaveGetLaneCount();
++  if (WaveActiveCountBits(true) == lanes) {
++    for (uint d = lanes / 2; d > 0; d /= 2) x = antique_f16_fold(product, x, WaveReadLaneAt(x, WaveGetLaneIndex() ^ d));
++    return x;
++  }
++  return WaveReadLaneAt(antique_f16_scan(product, false, x), uint(antique_f16_highest(WaveActiveBallot(true))));
++}
++float antique_f16_WaveActiveSum(float x) { return antique_f16_reduce(false, x); }
++float antique_f16_WaveActiveProduct(float x) { return antique_f16_reduce(true, x); }
++float antique_f16_WavePrefixSum(float x) { return antique_f16_scan(false, true, x); }
++float antique_f16_WavePrefixProduct(float x) { return antique_f16_scan(true, true, x); }
++
++#define ANTIQUE_F16_1(R, T, f) \
++  R##2 f(T##2 x) { return R##2(f(x.x), f(x.y)); } \
++  R##3 f(T##3 x) { return R##3(f(x.x), f(x.y), f(x.z)); } \
++  R##4 f(T##4 x) { return R##4(f(x.x), f(x.y), f(x.z), f(x.w)); }
++#define ANTIQUE_F16_2(T, f) \
++  float2 f(float2 x, T##2 y) { return float2(f(x.x, y.x), f(x.y, y.y)); } \
++  float3 f(float3 x, T##3 y) { return float3(f(x.x, y.x), f(x.y, y.y), f(x.z, y.z)); } \
++  float4 f(float4 x, T##4 y) { return float4(f(x.x, y.x), f(x.y, y.y), f(x.z, y.z), f(x.w, y.w)); }
++#define ANTIQUE_F16_3(f) \
++  float2 f(float2 x, float2 y, float2 z) { return float2(f(x.x, y.x, z.x), f(x.y, y.y, z.y)); } \
++  float3 f(float3 x, float3 y, float3 z) { return float3(f(x.x, y.x, z.x), f(x.y, y.y, z.y), f(x.z, y.z, z.z)); } \
++  float4 f(float4 x, float4 y, float4 z) { \
++    return float4(f(x.x, y.x, z.x), f(x.y, y.y, z.y), f(x.z, y.z, z.z), f(x.w, y.w, z.w)); \
++  }
++ANTIQUE_F16_1(float, float, antique_f16_round)
++ANTIQUE_F16_1(float, float, antique_f16_widen)
++ANTIQUE_F16_1(uint, float, antique_f16_asuint16)
++ANTIQUE_F16_1(float, uint, antique_f16_asfloat16)
++ANTIQUE_F16_1(float, float, antique_f16_sin)
++ANTIQUE_F16_1(float, float, antique_f16_cos)
++ANTIQUE_F16_1(float, float, antique_f16_tan)
++ANTIQUE_F16_1(float, float, antique_f16_asin)
++ANTIQUE_F16_1(float, float, antique_f16_acos)
++ANTIQUE_F16_1(float, float, antique_f16_atan)
++ANTIQUE_F16_1(float, float, antique_f16_sinh)
++ANTIQUE_F16_1(float, float, antique_f16_cosh)
++ANTIQUE_F16_1(float, float, antique_f16_tanh)
++ANTIQUE_F16_1(float, float, antique_f16_sqrt)
++ANTIQUE_F16_1(float, float, antique_f16_rsqrt)
++ANTIQUE_F16_1(float, float, antique_f16_exp2)
++ANTIQUE_F16_1(float, float, antique_f16_log2)
++ANTIQUE_F16_1(float, float, antique_f16_exp)
++ANTIQUE_F16_1(float, float, antique_f16_log)
++ANTIQUE_F16_1(float, float, antique_f16_frac)
++ANTIQUE_F16_1(float, float, antique_f16_WaveActiveSum)
++ANTIQUE_F16_1(float, float, antique_f16_WaveActiveProduct)
++ANTIQUE_F16_1(float, float, antique_f16_WavePrefixSum)
++ANTIQUE_F16_1(float, float, antique_f16_WavePrefixProduct)
++ANTIQUE_F16_2(float, antique_f16_pow)
++ANTIQUE_F16_2(float, antique_f16_atan2)
++ANTIQUE_F16_2(int, antique_f16_ldexp)
++ANTIQUE_F16_3(antique_f16_mad)
++ANTIQUE_F16_3(antique_f16_lerp)
++ANTIQUE_F16_3(antique_f16_smoothstep)
++
++float antique_f16_dot(float2 a, float2 b) { return antique_f16_mad(a.y, b.y, antique_f16_round(a.x * b.x)); }
++float antique_f16_dot(float3 a, float3 b) { return antique_f16_mad(a.z, b.z, antique_f16_dot(a.xy, b.xy)); }
++float antique_f16_dot(float4 a, float4 b) { return antique_f16_mad(a.w, b.w, antique_f16_dot(a.xyz, b.xyz)); }
++float antique_f16_squares(float2 v) { v = antique_f16_round(v * v); return antique_f16_round(v.x + v.y); }
++float antique_f16_squares(float3 v) { return antique_f16_round(antique_f16_squares(v.xy) + antique_f16_round(v.z * v.z)); }
++float antique_f16_squares(float4 v) { return antique_f16_round(antique_f16_squares(v.xyz) + antique_f16_round(v.w * v.w)); }
++float antique_f16_length(float v) { return abs(v); }
++float antique_f16_distance(float a, float b) { return abs(antique_f16_round(a - b)); }
++#define ANTIQUE_F16_VECTOR(T) \
++  float antique_f16_length(T v) { return antique_f16_sqrt(antique_f16_squares(v)); } \
++  float antique_f16_distance(T a, T b) { return antique_f16_length(antique_f16_round(a - b)); } \
++  T antique_f16_normalize(T v) { return antique_f16_round(antique_f16_rsqrt(antique_f16_dot(v, v)) * v); } \
++  T antique_f16_faceforward(T n, T i, T g) { return antique_f16_dot(g, i) < 0 ? n : -n; } \
++  T antique_f16_reflect(T i, T n) { \
++    return antique_f16_round(i - antique_f16_round(antique_f16_round(antique_f16_dot(i, n) * 2.0) * n)); \
++  } \
++  T antique_f16_refract(T i, T n, float eta) { \
++    float d = antique_f16_dot(i, n), e = antique_f16_round(1.0 - antique_f16_round(d * d)); \
++    float k = antique_f16_round(1.0 - antique_f16_round(antique_f16_round(eta * eta) * e)); \
++    float m = antique_f16_round(antique_f16_round(eta * d) + antique_f16_sqrt(k)); \
++    T r = antique_f16_round(antique_f16_round(eta * i) - antique_f16_round(m * n)); \
++    return k >= 0 ? r : (T)0; \
++  }
++ANTIQUE_F16_VECTOR(float2)
++ANTIQUE_F16_VECTOR(float3)
++ANTIQUE_F16_VECTOR(float4)
++float3 antique_f16_cross(float3 a, float3 b) {
++  return antique_f16_round(antique_f16_round(a.yzx * b.zxy) - antique_f16_round(a.zxy * b.yzx));
++}
++)hlsl"
++R"hlsl(
++// Buffers. Two values share a word, so one of them is replaced only if the word has not changed meanwhile.
++#define ANTIQUE_F16_LOAD(B) \
++  float antique_f16_load(B b, uint at) { return antique_f16_asfloat16(b.Load(at & ~3u) >> ((at & 2) << 3) & 0xffff); } \
++  float2 antique_f16_load2(B b, uint at) { uint v = b.Load(at); return antique_f16_asfloat16(uint2(v & 0xffff, v >> 16)); } \
++  float4 antique_f16_load4(B b, uint at) { \
++    uint2 v = b.Load2(at); \
++    return antique_f16_asfloat16(uint4(v.x & 0xffff, v.x >> 16, v.y & 0xffff, v.y >> 16)); \
++  } \
++  float3 antique_f16_load3(B b, uint at) { return antique_f16_load4(b, at).xyz; }
++ANTIQUE_F16_LOAD(ByteAddressBuffer)
++ANTIQUE_F16_LOAD(RWByteAddressBuffer)
++void antique_f16_store(RWByteAddressBuffer b, uint at, float x) {
++  uint shift = (at & 2) << 3, value = antique_f16_asuint16(x) << shift, mask = 0xffffu << shift, old = b.Load(at & ~3u), found;
++  [loop] while (true) {
++    b.InterlockedCompareExchange(at & ~3u, old, (old & ~mask) | value, found);
++    if (found == old) break;
++    old = found;
++  }
++}
++void antique_f16_store2(RWByteAddressBuffer b, uint at, float2 x) {
++  uint2 v = antique_f16_asuint16(x);
++  b.Store(at, v.x | v.y << 16);
++}
++void antique_f16_store3(RWByteAddressBuffer b, uint at, float3 x) {
++  antique_f16_store2(b, at, x.xy);
++  antique_f16_store(b, at + 4, x.z);
++}
++void antique_f16_store4(RWByteAddressBuffer b, uint at, float4 x) {
++  uint4 v = antique_f16_asuint16(x);
++  b.Store2(at, v.xz | v.yw << 16);
++}
++#line 1
++)hlsl";
++
++constexpr char kAntiqueTuringF16Matrix[] = R"hlsl(// Matrices for nvidia_turing_f16.hlsl. Every element of a product is a dot product of a row and a column.
++// round and widen have other names here: DXC takes float4 for float2x2 and does not know which one is meant.
++#define ANTIQUE_F16_SHAPE(R, C) \
++  float##R##x##C antique_f16_round_matrix(float##R##x##C m) { \
++    for (uint r = 0; r < R; r++) m[r] = antique_f16_round(m[r]); \
++    return m; \
++  } \
++  float##R##x##C antique_f16_widen_matrix(float##R##x##C m) { \
++    for (uint r = 0; r < R; r++) m[r] = antique_f16_widen(m[r]); \
++    return m; \
++  } \
++  float##R antique_f16_mul(float##R##x##C m, float##C v) { \
++    float##R x; \
++    for (uint r = 0; r < R; r++) x[r] = antique_f16_dot(m[r], v); \
++    return x; \
++  } \
++  float##C antique_f16_mul(float##R v, float##R##x##C m) { \
++    float##C##x##R t = transpose(m); \
++    float##C x; \
++    for (uint c = 0; c < C; c++) x[c] = antique_f16_dot(v, t[c]); \
++    return x; \
++  }
++ANTIQUE_F16_SHAPE(2, 2)
++ANTIQUE_F16_SHAPE(2, 3)
++ANTIQUE_F16_SHAPE(2, 4)
++ANTIQUE_F16_SHAPE(3, 2)
++ANTIQUE_F16_SHAPE(3, 3)
++ANTIQUE_F16_SHAPE(3, 4)
++ANTIQUE_F16_SHAPE(4, 2)
++ANTIQUE_F16_SHAPE(4, 3)
++ANTIQUE_F16_SHAPE(4, 4)
++#define ANTIQUE_F16_PRODUCT(R, K, C) \
++  float##R##x##C antique_f16_mul(float##R##x##K a, float##K##x##C b) { \
++    float##R##x##C m; \
++    for (uint r = 0; r < R; r++) m[r] = antique_f16_mul(a[r], b); \
++    return m; \
++  }
++#define ANTIQUE_F16_PRODUCTS(R, K) ANTIQUE_F16_PRODUCT(R, K, 2) ANTIQUE_F16_PRODUCT(R, K, 3) ANTIQUE_F16_PRODUCT(R, K, 4)
++ANTIQUE_F16_PRODUCTS(2, 2)
++ANTIQUE_F16_PRODUCTS(2, 3)
++ANTIQUE_F16_PRODUCTS(2, 4)
++ANTIQUE_F16_PRODUCTS(3, 2)
++ANTIQUE_F16_PRODUCTS(3, 3)
++ANTIQUE_F16_PRODUCTS(3, 4)
++ANTIQUE_F16_PRODUCTS(4, 2)
++ANTIQUE_F16_PRODUCTS(4, 3)
++ANTIQUE_F16_PRODUCTS(4, 4)
++
++float antique_f16_determinant(float2x2 m) {
++  return antique_f16_round(antique_f16_round(m[1].y * m[0].x) - antique_f16_round(m[1].x * m[0].y));
++}
++// a.x * b.x - a.y * b.y + a.z * b.z, from left to right.
++float antique_f16_cofactors(float3 a, float3 b) {
++  float3 p = antique_f16_round(a * b);
++  return antique_f16_round(antique_f16_round(p.x - p.y) + p.z);
++}
++float antique_f16_determinant(float3x3 m) {
++  float3 a = antique_f16_round(m[2].zzy * m[1].yxx), b = antique_f16_round(m[2].yxx * m[1].zzy);
++  return antique_f16_cofactors(antique_f16_round(a - b), m[0]);
++}
++float antique_f16_determinant(float4x4 m) {
++  float4 p = m[2], q = m[3];
++  float3 a = antique_f16_round(q.wwz * p.zyy), b = antique_f16_round(q.zyy * p.wwz);
++  float3 low = antique_f16_round(a - b);  // zw, yw, yz
++  float3 c = antique_f16_round(q.wzy * p.xxx), d = antique_f16_round(q.xxx * p.wzy);
++  float3 high = antique_f16_round(c - d);  // xw, xz, xy
++  float4 r = float4(antique_f16_cofactors(m[1].yzw, low), antique_f16_cofactors(m[1].xzw, float3(low.x, high.x, high.y)),
++                    antique_f16_cofactors(m[1].xyw, float3(low.y, high.x, high.z)),
++                    antique_f16_cofactors(m[1].xyz, float3(low.z, high.y, high.z)));
++  float4 s = antique_f16_round(m[0] * r);
++  return antique_f16_round(antique_f16_round(antique_f16_round(s.x - s.y) + s.z) - s.w);
++}
++#line 1
++)hlsl";
++
++// Whether shaders have to give the results of NVIDIA cards since Turing. Dawn does not see the command line of Chromium,
++// so it is read from the process.
++inline bool UseAntiqueTuringMath() {
 +    static const bool kTuring = std::wstring_view(GetCommandLineW()).find(L"--antique-gpu-math=turing") !=
 +                                std::wstring_view::npos;
-+    if (!kTuring) {
++    return kTuring;
++}
++
++// Text for the HLSL compiler.
++inline void AddAntiqueMath(std::string* hlsl, bool isDXC) {
++    if (!UseAntiqueTuringMath()) {
 +        return;
 +    }
 +    const auto uses = [hlsl](const char* name) { return hlsl->find(name) != std::string::npos; };
++    // Tint calls these functions when the card has no 16-bit floats of its own.
++    const bool f16 = uses("antique_f16_");
++    const bool matrix = uses("_matrix(") || uses("antique_f16_mul(") || uses("antique_f16_determinant(");
 +    // FXC makes tanh from exp, which is the same on all NVIDIA cards.
 +    const bool tanh = isDXC && uses("tanh(");
-+    if (tanh) {
++    const bool trig = uses("sin(") || uses("cos(") || uses("tan(");
++    if (f16 && matrix) {
++        hlsl->insert(0, kAntiqueTuringF16Matrix);
++    }
++    if (f16) {
++        hlsl->insert(0, kAntiqueTuringF16);
++    }
++    if (f16 || tanh) {
 +        hlsl->insert(0, kAntiqueTuringTanh);
 +    }
-+    if (tanh || uses("sin(") || uses("cos(") || uses("tan(")) {
++    if (f16 || tanh || trig) {
 +        hlsl->insert(0, kAntiqueTuringTrig);
 +    }
 +}
@@ -572,3 +890,276 @@ index 1e8328b..74b0788 100644
  
      switch (r.bytecode.compiler) {
          case d3d::Compiler::DXC: {
+diff --git a/third_party/dawn/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp b/third_party/dawn/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp
+index 3525f3e..d2ab287 100644
+--- a/third_party/dawn/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp
++++ b/third_party/dawn/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp
+@@ -40,6 +40,7 @@
+ #include "src/dawn/common/WindowsUtils.h"
+ #include "src/dawn/native/ChainUtils.h"
+ #include "src/dawn/native/Instance.h"
++#include "src/dawn/native/d3d/AntiqueGpu.h"
+ #include "src/dawn/native/d3d/D3DError.h"
+ #include "src/dawn/native/d3d12/BackendD3D12.h"
+ #include "src/dawn/native/d3d12/DeviceD3D12.h"
+@@ -189,7 +190,10 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
+ #if defined(DAWN_USE_BUILT_DXC)
+     // ShaderF16 features require DXC version being 1.4 or higher, shader model supporting 6.2 or
+     // higher, and native supporting F16 shader ops.
+-    if (mDeviceInfo.highestSupportedShaderModel >= 62 && mDeviceInfo.supportsNative16BitShaderOps) {
++    // Or shaders do the same with 32-bit floats for the card that the profile claims.
++    if (mDeviceInfo.highestSupportedShaderModel >= 62 &&
++        (mDeviceInfo.supportsNative16BitShaderOps ||
++         (gpu_info::IsNvidia(GetVendorId()) && d3d::UseAntiqueTuringMath()))) {
+         EnableFeature(Feature::ShaderF16);
+     }
+ 
+diff --git a/third_party/dawn/src/dawn/native/d3d12/ShaderModuleD3D12.cpp b/third_party/dawn/src/dawn/native/d3d12/ShaderModuleD3D12.cpp
+index 44ebf85..3294669 100644
+--- a/third_party/dawn/src/dawn/native/d3d12/ShaderModuleD3D12.cpp
++++ b/third_party/dawn/src/dawn/native/d3d12/ShaderModuleD3D12.cpp
+@@ -138,7 +138,11 @@ ResultOrUnknownError<d3d::CompiledShader> ShaderModule::Compile(
+     req.hlsl.tintOptions.entry_point_name = programmableStage.entryPoint;
+     req.hlsl.tintOptions.remapped_entry_point_name = device->GetIsolatedEntryPointName();
+ 
+-    req.bytecode.hasShaderF16Feature = device->HasFeature(Feature::ShaderF16);
++    const bool nativeF16 =
++        ToBackend(device->GetPhysicalDevice())->GetDeviceInfo().supportsNative16BitShaderOps;
++    req.bytecode.hasShaderF16Feature = device->HasFeature(Feature::ShaderF16) && nativeF16;
++    req.hlsl.tintOptions.extensions.polyfill_f16 =
++        device->HasFeature(Feature::ShaderF16) && !nativeF16;
+     req.bytecode.compileFlags = compileFlags;
+ 
+     if (device->IsToggleEnabled(Toggle::UseDXC)) {
+diff --git a/third_party/dawn/src/tint/lang/hlsl/writer/common/options.h b/third_party/dawn/src/tint/lang/hlsl/writer/common/options.h
+index 5dea3ce..dd9cd7f 100644
+--- a/third_party/dawn/src/tint/lang/hlsl/writer/common/options.h
++++ b/third_party/dawn/src/tint/lang/hlsl/writer/common/options.h
+@@ -166,7 +166,11 @@ struct Options {
+         /// `unpack4xI8` and `unpack4xU8` builtins
+         bool polyfill_pack_unpack_4x8 = false;
+ 
+-        TINT_REFLECT(Extensions, polyfill_dot_4x8_packed, polyfill_pack_unpack_4x8);
++        /// Set to `true` to use 32-bit floats for `f16`. Rounding is done by `antique_f16_*`
++        /// functions, which are not part of the generated HLSL.
++        bool polyfill_f16 = false;
++
++        TINT_REFLECT(Extensions, polyfill_dot_4x8_packed, polyfill_pack_unpack_4x8, polyfill_f16);
+         bool operator==(const Extensions&) const = default;
+     };
+ 
+diff --git a/third_party/dawn/src/tint/lang/hlsl/writer/printer/printer.cc b/third_party/dawn/src/tint/lang/hlsl/writer/printer/printer.cc
+index e44a723..ab8b19d 100644
+--- a/third_party/dawn/src/tint/lang/hlsl/writer/printer/printer.cc
++++ b/third_party/dawn/src/tint/lang/hlsl/writer/printer/printer.cc
+@@ -804,9 +804,52 @@ class Printer : public tint::TextGenerator {
+             TINT_ICE_ON_NO_MATCH);
+     }
+ 
++    /// @returns true if values of the type are 16-bit floats that are kept in 32-bit ones
++    bool IsPolyfilledF16(const core::type::Type* ty) const {
++        return options_.extensions.polyfill_f16 && ty->DeepestElement()->Is<core::type::F16>();
++    }
++
++    /// @returns the function that loads or stores polyfilled f16 values, or nullptr
++    const char* PolyfilledF16Access(BuiltinFn fn) const {
++        if (!options_.extensions.polyfill_f16) {
++            return nullptr;
++        }
++        switch (fn) {
++            case BuiltinFn::kLoadF16:
++                return "antique_f16_load";
++            case BuiltinFn::kLoad2F16:
++                return "antique_f16_load2";
++            case BuiltinFn::kLoad3F16:
++                return "antique_f16_load3";
++            case BuiltinFn::kLoad4F16:
++                return "antique_f16_load4";
++            case BuiltinFn::kStoreF16:
++                return "antique_f16_store";
++            case BuiltinFn::kStore2F16:
++                return "antique_f16_store2";
++            case BuiltinFn::kStore3F16:
++                return "antique_f16_store3";
++            case BuiltinFn::kStore4F16:
++                return "antique_f16_store4";
++            default:
++                return nullptr;
++        }
++    }
++
+     void EmitHlslMemberBuiltinCall(StringStream& out, const hlsl::ir::MemberBuiltinCall* c) {
+         BuiltinFn fn = c->Func();
+ 
++        if (const char* access = PolyfilledF16Access(fn)) {
++            out << access << "(";
++            EmitValue(out, c->Object());
++            for (const auto* arg : c->Args()) {
++                out << ", ";
++                EmitValue(out, arg);
++            }
++            out << ")";
++            return;
++        }
++
+         std::string suffix = "";
+         if (fn == BuiltinFn::kLoadF16 || fn == BuiltinFn::kStoreF16) {
+             suffix = "<float16_t>";
+@@ -927,6 +970,12 @@ class Printer : public tint::TextGenerator {
+             return;
+         }
+ 
++        if (options_.extensions.polyfill_f16 && (c->Func() == hlsl::BuiltinFn::kAsuint16 ||
++                                                 c->Func() == hlsl::BuiltinFn::kAsfloat16 ||
++                                                 (c->Func() == hlsl::BuiltinFn::kMul &&
++                                                  IsPolyfilledF16(c->Result()->Type())))) {
++            out << "antique_f16_";
++        }
+         out << c->Func();
+ 
+         // The linalg::Multiply function has two overloads, one with an explicit template parameter
+@@ -969,10 +1018,21 @@ class Printer : public tint::TextGenerator {
+ 
+     /// Emit a convert instruction
+     void EmitConvert(StringStream& out, const core::ir::Convert* c) {
+-        EmitType(out, c->Result()->Type());
++        auto* type = c->Result()->Type();
++        const bool to_f16 = IsPolyfilledF16(type);
++        const bool from_f16 = IsPolyfilledF16(c->Operand(0)->Type()) &&
++                              type->DeepestElement()->Is<core::type::F32>();
++        if (to_f16 || from_f16) {
++            out << (to_f16 ? "antique_f16_round" : "antique_f16_widen")
++                << (type->Is<core::type::Matrix>() ? "_matrix(" : "(");
++        }
++        EmitType(out, type);
+         out << "(";
+         EmitValue(out, c->Operand(0));
+         out << ")";
++        if (to_f16 || from_f16) {
++            out << ")";
++        }
+     }
+ 
+     /// Emit a constructor
+@@ -1072,6 +1132,18 @@ class Printer : public tint::TextGenerator {
+ 
+     /// Emit an access instruction
+     void EmitAccess(StringStream& out, const core::ir::Access* a) {
++        // The card interpolates f16 inputs in 32 bits and rounds them in the shader.
++        if (a->Object()->Is<core::ir::FunctionParam>() && current_function_->IsEntryPoint() &&
++            IsPolyfilledF16(a->Result()->Type())) {
++            out << "antique_f16_round(";
++            EmitAccessPath(out, a);
++            out << ")";
++            return;
++        }
++        EmitAccessPath(out, a);
++    }
++
++    void EmitAccessPath(StringStream& out, const core::ir::Access* a) {
+         EmitValue(out, a->Object());
+ 
+         auto* current_type = a->Object()->Type();
+@@ -1101,7 +1173,40 @@ class Printer : public tint::TextGenerator {
+         }
+     }
+ 
++    /// @returns true if the 32-bit function gives the f16 result without rounding
++    static bool IsExactForF16(core::BuiltinFn func) {
++        switch (func) {
++            case core::BuiltinFn::kAbs:
++            case core::BuiltinFn::kCeil:
++            case core::BuiltinFn::kClamp:
++            case core::BuiltinFn::kFloor:
++            case core::BuiltinFn::kMax:
++            case core::BuiltinFn::kMin:
++            case core::BuiltinFn::kQuadBroadcast:
++            case core::BuiltinFn::kQuadSwapDiagonal:
++            case core::BuiltinFn::kQuadSwapX:
++            case core::BuiltinFn::kQuadSwapY:
++            case core::BuiltinFn::kRound:
++            case core::BuiltinFn::kSaturate:
++            case core::BuiltinFn::kStep:
++            case core::BuiltinFn::kSubgroupBroadcast:
++            case core::BuiltinFn::kSubgroupBroadcastFirst:
++            case core::BuiltinFn::kSubgroupMax:
++            case core::BuiltinFn::kSubgroupMin:
++            case core::BuiltinFn::kSubgroupShuffle:
++            case core::BuiltinFn::kTranspose:
++            case core::BuiltinFn::kTrunc:
++                return true;
++            default:
++                return false;
++        }
++    }
++
+     void EmitCoreBuiltinCall(StringStream& out, const core::ir::CoreBuiltinCall* c) {
++        if (!c->Args().empty() && IsPolyfilledF16(c->Args()[0]->Type()) &&
++            !IsExactForF16(c->Func())) {
++            out << "antique_f16_";
++        }
+         EmitCoreBuiltinName(out, c->Func());
+ 
+         ScopedParen sp(out);
+@@ -1346,8 +1451,20 @@ class Printer : public tint::TextGenerator {
+             return "<error>";
+         };
+ 
++        const bool f16 = IsPolyfilledF16(b->Result()->Type());
++        if (f16) {
++            out << "antique_f16_round"
++                << (b->Result()->Type()->Is<core::type::Matrix>() ? "_matrix" : "");
++        }
++
+         ScopedParen sp(out);
+         EmitValue(out, b->LHS());
++        if (f16 && b->Op() == core::BinaryOp::kDivide) {
++            out << " * antique_f16_round(1.0f / ";
++            EmitValue(out, b->RHS());
++            out << ")";
++            return;
++        }
+         out << " " << kind() << " ";
+         EmitValue(out, b->RHS());
+     }
+@@ -1379,7 +1496,10 @@ class Printer : public tint::TextGenerator {
+             [&](const core::type::F32*) { PrintF32(out, c->ValueAs<f32>()); },
+             [&](const core::type::I32*) { PrintI32(out, c->ValueAs<i32>()); },
+             [&](const core::type::U32*) { out << c->ValueAs<AInt>() << "u"; },
+-            [&](const core::type::U16*) { out << "uint16_t(" << c->ValueAs<AInt>() << "u)"; },
++            [&](const core::type::U16*) {
++                EmitType(out, c->Type());
++                out << "(" << c->ValueAs<AInt>() << "u)";
++            },
+             [&](const core::type::U64*) { out << c->ValueAs<AInt>() << "uLL"; },
+             [&](const core::type::Array* a) { EmitConstantArray(out, c, a); },
+             [&](const core::type::Vector* v) { EmitConstantVector(out, c, v); },
+@@ -1401,6 +1521,10 @@ class Printer : public tint::TextGenerator {
+     }
+ 
+     void EmitConstantF16(StringStream& out, const core::constant::Value* c) {
++        if (options_.extensions.polyfill_f16) {
++            PrintF32(out, c->ValueAs<f16>());
++            return;
++        }
+         // Emit a f16 scalar with explicit float16_t type declaration.
+         out << "float16_t";
+         const ScopedParen sp(out);
+@@ -1525,11 +1649,15 @@ class Printer : public tint::TextGenerator {
+             [&](const hlsl::type::Uint8T4Packed*) { out << "uint8_t4_packed"; },
+ 
+             [&](const core::type::Bool*) { out << "bool"; },      //
+-            [&](const core::type::F16*) { out << "float16_t"; },  //
++            [&](const core::type::F16*) {
++                out << (options_.extensions.polyfill_f16 ? "float" : "float16_t");
++            },
+             [&](const core::type::F32*) { out << "float"; },      //
+             [&](const core::type::I32*) { out << "int"; },        //
+             [&](const core::type::U32*) { out << "uint"; },       //
+-            [&](const core::type::U16*) { out << "uint16_t"; },   //
++            [&](const core::type::U16*) {
++                out << (options_.extensions.polyfill_f16 ? "uint" : "uint16_t");
++            },
+             [&](const core::type::U64*) { out << "uint64_t"; },   //
+             [&](const core::type::Void*) { out << "void"; },      //
+ 
