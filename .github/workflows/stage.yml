@@ -10,6 +10,8 @@ jobs:
   stage:
     runs-on: windows-2025-vs2026
     timeout-minutes: 360
+    # C: has about 30 GB free, D: about 158 GB. The path is the same in all stages: ninja remembers it.
+    env: { ENGINE_WORK: 'D:\b' }
     outputs:
       finished: ${{ steps.compile.outputs.finished }}
     defaults:
@@ -19,6 +21,7 @@ jobs:
         run: |
           "STAGE_STARTED=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          if ((Get-PSDrive D).Free -lt 130GB) { throw 'Not enough space on D:' }
       - uses: actions/checkout@v7
       - name: Windows SDK 10.0.28000
         run: |
@@ -34,13 +37,13 @@ jobs:
       - name: Download the state of the previous stage
         if: '!inputs.first'
         uses: actions/download-artifact@v8
-        with: { name: state, path: 'C:\state' }
+        with: { name: state, path: 'D:\state' }
       - name: Unpack the state
         if: '!inputs.first'
         run: |
-          7z x C:\state\state.zip -oC:\b -y -bso0
+          7z x D:\state\state.zip -oD:\b -y -bso0
           if ($LASTEXITCODE) { throw '7z failed' }
-          Remove-Item C:\state -Recurse -Force
+          Remove-Item D:\state -Recurse -Force
 
       - name: Compile
         id: compile
@@ -49,14 +52,14 @@ jobs:
       - name: Upload the browser
         if: steps.compile.outputs.finished == 'true'
         uses: actions/upload-artifact@v7
-        with: { name: chromium, path: 'C:\b\src\out\Release\chrome.7z', if-no-files-found: error, retention-days: 30 }
+        with: { name: chromium, path: 'D:\b\src\out\Release\chrome.7z', if-no-files-found: error, retention-days: 30 }
       # The state is kept after the last stage too: a later build can start from it instead of from scratch.
       - name: Pack the state
         run: |
-          Get-PSDrive C | Format-Table Name, Used, Free
-          New-Item C:\state -ItemType Directory | Out-Null
-          7z a -tzip C:\state\state.zip C:\b\* -mx=3 -mtc=on -bso0
+          Get-PSDrive C, D | Format-Table Name, Used, Free
+          New-Item D:\state -ItemType Directory | Out-Null
+          7z a -tzip D:\state\state.zip D:\b\* -mx=3 -mtc=on -bso0
           if ($LASTEXITCODE) { throw '7z failed' }
-          '{0:N1} GB' -f ((Get-Item C:\state\state.zip).Length / 1GB)
+          '{0:N1} GB' -f ((Get-Item D:\state\state.zip).Length / 1GB)
       - uses: actions/upload-artifact@v7
-        with: { name: state, path: 'C:\state\state.zip', compression-level: 0, overwrite: true, if-no-files-found: error, retention-days: 7 }
+        with: { name: state, path: 'D:\state\state.zip', compression-level: 0, overwrite: true, if-no-files-found: error, retention-days: 7 }
