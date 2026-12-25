@@ -4,3 +4,4 @@ timezone.patch
 webrtc-closed-udp.patch
 # Not compiled yet:
 # gpu.patch
+# chrome-look.patch

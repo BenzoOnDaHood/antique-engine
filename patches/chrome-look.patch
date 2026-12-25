@@ -1,0 +1,74 @@
+--antique-chrome-brand, --antique-google-voices: two things that release Chrome has and unbranded builds do not.
+
+The first adds "Google Chrome" to the brands in Client Hints, in the order that Chrome of this version uses. The second
+loads the component extension with the 19 voices of Google. They are listed, but the build has no key for the speech
+service, so they probably do not speak. Without the switches nothing changes.
+
+diff --git a/chrome/browser/extensions/component_loader.cc b/chrome/browser/extensions/component_loader.cc
+index e88059b..41de62e 100644
+--- a/chrome/browser/extensions/component_loader.cc
++++ b/chrome/browser/extensions/component_loader.cc
+@@ -46,6 +46,7 @@
+ #include "chrome/grit/generated_resources.h"
+ #include "components/component_updater/component_updater_paths.h"
+ #include "components/crx_file/id_util.h"
++#include "components/embedder_support/switches.h"
+ #include "components/omnibox/common/omnibox_features.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/version_info/version_info.h"
+@@ -824,6 +825,11 @@ void ComponentLoader::AddDefaultComponentExtensionsWithBackgroundPages(
+ // http://crbug.com/41070702
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+   AddNetworkSpeechSynthesisExtension();
++#elif !BUILDFLAG(IS_CHROMEOS)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          embedder_support::kAntiqueGoogleVoices)) {
++    AddNetworkSpeechSynthesisExtension();
++  }
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
+ }
+ 
+diff --git a/components/embedder_support/switches.cc b/components/embedder_support/switches.cc
+index af11856..2dee8d6 100644
+--- a/components/embedder_support/switches.cc
++++ b/components/embedder_support/switches.cc
+@@ -6,6 +6,12 @@
+ 
+ namespace embedder_support {
+ 
++// "Google Chrome" among the brands in Client Hints, as in release Chrome.
++const char kAntiqueChromeBrand[] = "antique-chrome-brand";
++
++// The voices of Google in speechSynthesis, as in release Chrome.
++const char kAntiqueGoogleVoices[] = "antique-google-voices";
++
+ // Disables pop-up blocking.
+ const char kDisablePopupBlocking[] = "disable-popup-blocking";
+ 
+diff --git a/components/embedder_support/switches.h b/components/embedder_support/switches.h
+index 82680be..33a0573 100644
+--- a/components/embedder_support/switches.h
++++ b/components/embedder_support/switches.h
+@@ -11,6 +11,8 @@
+ // Switches used by multiple embedders.
+ namespace embedder_support {
+ 
++extern const char kAntiqueChromeBrand[];
++extern const char kAntiqueGoogleVoices[];
+ extern const char kDisablePopupBlocking[];
+ extern const char kHeadless[];
+ extern const char kOriginTrialDisabledFeatures[];
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 8332938..ab9cc97 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -162,6 +162,9 @@ const blink::UserAgentBrandList GetUserAgentBrandList(
+ #if !BUILDFLAG(CHROMIUM_BRANDING)
+   brand = version_info::GetProductName();
+ #endif
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kAntiqueChromeBrand)) {
++    brand = "Google Chrome";
++  }
+ 
+   std::string brand_version =
+       output_version_type == blink::UserAgentBrandVersionType::kFullVersion
