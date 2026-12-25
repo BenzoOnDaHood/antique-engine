@@ -1,0 +1,2 @@
+# Patches must keep LF: git on Windows runners converts text files to CRLF, and such a patch does not apply.
+* -text
