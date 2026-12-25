@@ -1,0 +1,574 @@
+--antique-gpu-name=NVIDIA_GeForce_GTX_1650 --antique-gpu-id=0x1F82 --antique-gpu-architecture=turing
+--antique-gpu-math=turing --antique-gpu-video=vp9.2: the graphics card of the profile. The real card does the work.
+
+The name and the id are changed in ANGLE, where Chromium gets them, so pages still wait for the GPU process, and the
+text of webglcontextcreationerror has the same id. sin, cos and tan (and tanh in WebGPU) are replaced in the text that
+goes to the HLSL compiler; WEBGL_debug_shaders shows the shader without them. A software adapter keeps its own name.
+
+shader-f16, which NVIDIA cards have since Turing and Pascal does not, is not here yet. Compiled shaders are cached in
+the profile, so the switches of a profile must not change. Without the switches nothing changes.
+
+The table for sin, cos, tan and tanh is from PantheonSim, Apache License 2.0, see shaders/ and third_party/pantheonsim.
+
+diff --git a/content/browser/gpu/gpu_process_host.cc b/content/browser/gpu/gpu_process_host.cc
+index b40f374..6de2807 100644
+--- a/content/browser/gpu/gpu_process_host.cc
++++ b/content/browser/gpu/gpu_process_host.cc
+@@ -250,6 +250,9 @@ GpuTerminationStatus ConvertToGpuTerminationStatus(
+ 
+ // Command-line switches to propagate to the GPU process.
+ static const char* const kSwitchNames[] = {
++    switches::kAntiqueGpuId,
++    switches::kAntiqueGpuMath,
++    switches::kAntiqueGpuName,
+     sandbox::policy::switches::kDisableSeccompFilterSandbox,
+     sandbox::policy::switches::kGpuSandboxAllowSysVShm,
+     sandbox::policy::switches::kGpuSandboxFailuresFatal,
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index a9e7322..4edf861 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3934,6 +3934,9 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+   // Propagate the following switches to the renderer command line (along
+   // with any associated values) if present in the browser command line.
+   static const char* const kSwitchNames[] = {
++      switches::kAntiqueGpuArchitecture,
++      switches::kAntiqueGpuId,
++      switches::kAntiqueGpuVideo,
+       switches::kDisableInProcessStackTraces,
+       sandbox::policy::switches::kDisableLandlockSandbox,
+       sandbox::policy::switches::kDisableSeccompFilterSandbox,
+diff --git a/content/renderer/renderer_blink_platform_impl.cc b/content/renderer/renderer_blink_platform_impl.cc
+index a504117..98f4a24 100644
+--- a/content/renderer/renderer_blink_platform_impl.cc
++++ b/content/renderer/renderer_blink_platform_impl.cc
+@@ -73,6 +73,7 @@
+ #include "gpu/config/gpu_driver_bug_workarounds.h"
+ #include "gpu/config/gpu_finch_features.h"
+ #include "gpu/config/gpu_info.h"
++#include "gpu/config/gpu_switches.h"
+ #include "gpu/ipc/client/gpu_channel_host.h"
+ #include "media/audio/audio_output_device.h"
+ #include "media/base/media_permission.h"
+@@ -738,6 +739,13 @@ void RendererBlinkPlatformImpl::CollectWebGLContextInfo(
+   const gpu::GPUInfo::GPUDevice& active_gpu = gpu_info.active_gpu();
+   gl_info->vendor_id = active_gpu.vendor_id;
+   gl_info->device_id = active_gpu.device_id;
++  uint32_t antique_id = 0;
++  if (base::HexStringToUInt(
++          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++              switches::kAntiqueGpuId),
++          &antique_id)) {
++    gl_info->device_id = antique_id;
++  }
+   gl_info->renderer_info = WebString::FromUtf8(gpu_info.gl_renderer);
+   gl_info->vendor_info = WebString::FromUtf8(gpu_info.gl_vendor);
+   gl_info->driver_version = WebString::FromUtf8(active_gpu.driver_version);
+diff --git a/gpu/config/gpu_switches.cc b/gpu/config/gpu_switches.cc
+index 018cc8b..58c5987 100644
+--- a/gpu/config/gpu_switches.cc
++++ b/gpu/config/gpu_switches.cc
+@@ -6,6 +6,23 @@
+ 
+ namespace switches {
+ 
++// The graphics card of the profile. The real one still does the work, so the
++// values have to come from a card of the same vendor that gives the same
++// results, or the same results with kAntiqueGpuMath.
++//
++// WebGPU architecture, for example "turing".
++const char kAntiqueGpuArchitecture[] = "antique-gpu-architecture";
++// PCI device id, for example "0x1F82".
++const char kAntiqueGpuId[] = "antique-gpu-id";
++// "turing": sin, cos, tan and tanh in shaders give the results of NVIDIA cards
++// since Turing.
++const char kAntiqueGpuMath[] = "antique-gpu-math";
++// Name with underscores for spaces, for example "NVIDIA_GeForce_GTX_1650".
++const char kAntiqueGpuName[] = "antique-gpu-name";
++// "vp9.2": hardware decoding of 10-bit VP9 is reported for the sizes in which
++// the real card decodes 8-bit VP9.
++const char kAntiqueGpuVideo[] = "antique-gpu-video";
++
+ // Passes the number of recent GPU crashes to the GPU process.
+ const char kGpuRecentCrashCount[] = "gpu-recent-crash-count";
+ 
+diff --git a/gpu/config/gpu_switches.h b/gpu/config/gpu_switches.h
+index c4aa207..a39b41c 100644
+--- a/gpu/config/gpu_switches.h
++++ b/gpu/config/gpu_switches.h
+@@ -9,6 +9,11 @@
+ 
+ namespace switches {
+ 
++GPU_CONFIG_EXPORT extern const char kAntiqueGpuArchitecture[];
++GPU_CONFIG_EXPORT extern const char kAntiqueGpuId[];
++GPU_CONFIG_EXPORT extern const char kAntiqueGpuMath[];
++GPU_CONFIG_EXPORT extern const char kAntiqueGpuName[];
++GPU_CONFIG_EXPORT extern const char kAntiqueGpuVideo[];
+ GPU_CONFIG_EXPORT extern const char kGpuRecentCrashCount[];
+ GPU_CONFIG_EXPORT extern const char kDisableGpuRasterization[];
+ GPU_CONFIG_EXPORT extern const char kDisableMipmapGeneration[];
+diff --git a/media/mojo/clients/mojo_gpu_video_accelerator_factories.cc b/media/mojo/clients/mojo_gpu_video_accelerator_factories.cc
+index d1c7b0b..9685601 100644
+--- a/media/mojo/clients/mojo_gpu_video_accelerator_factories.cc
++++ b/media/mojo/clients/mojo_gpu_video_accelerator_factories.cc
+@@ -10,6 +10,7 @@
+ #include <memory>
+ #include <optional>
+ 
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
+@@ -18,6 +19,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/unguessable_token.h"
+ #include "build/build_config.h"
++#include "gpu/config/gpu_switches.h"
+ #include "gpu/ipc/client/command_buffer_proxy_impl.h"
+ #include "gpu/ipc/client/gpu_channel_host.h"
+ #include "media/base/decoder.h"
+@@ -221,7 +223,18 @@ MojoGpuVideoAcceleratorFactories::IsDecoderConfigSupported(
+     return Supported::kFalse;
+   }
+ 
+-  return codec_factory_->IsDecoderConfigSupported(config);
++  const Supported supported = codec_factory_->IsDecoderConfigSupported(config);
++  // The claimed card decodes 10-bit VP9 in the same sizes as 8-bit. If the real
++  // one can't, the video is decoded in software.
++  if (supported == Supported::kFalse &&
++      config.profile() == media::VP9PROFILE_PROFILE2 &&
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          ::switches::kAntiqueGpuVideo) == "vp9.2") {
++    media::VideoDecoderConfig profile0(config);
++    profile0.set_profile(media::VP9PROFILE_PROFILE0);
++    return codec_factory_->IsDecoderConfigSupported(profile0);
++  }
++  return supported;
+ }
+ 
+ media::VideoDecoderType MojoGpuVideoAcceleratorFactories::GetDecoderType() {
+diff --git a/third_party/angle/src/libANGLE/renderer/d3d/HLSLCompiler.cpp b/third_party/angle/src/libANGLE/renderer/d3d/HLSLCompiler.cpp
+index 52753f5..5f2e691 100644
+--- a/third_party/angle/src/libANGLE/renderer/d3d/HLSLCompiler.cpp
++++ b/third_party/angle/src/libANGLE/renderer/d3d/HLSLCompiler.cpp
+@@ -17,6 +17,7 @@
+ #include "libANGLE/features.h"
+ #include "libANGLE/histogram_macros.h"
+ #include "libANGLE/renderer/d3d/ContextD3D.h"
++#include "libANGLE/renderer/d3d/antique_gpu.h"
+ #include "libANGLE/trace.h"
+ 
+ namespace
+@@ -219,6 +220,8 @@ angle::Result HLSLCompiler::compileToBinary(d3d::Context *context,
+ 
+     auto *platform = ANGLEPlatformCurrent();
+ 
++    const std::string source = AddAntiqueMath(hlsl);
++
+     const D3D_SHADER_MACRO *macros = overrideMacros ? overrideMacros : nullptr;
+ 
+     for (size_t i = 0; i < configs.size(); ++i)
+@@ -231,9 +234,9 @@ angle::Result HLSLCompiler::compileToBinary(d3d::Context *context,
+ 
+         {
+             ANGLE_TRACE_EVENT1("gpu.angle", "D3DCompile", "source", hlsl);
+-            result = mD3DCompileFunc(hlsl.c_str(), hlsl.length(), gl::g_fakepath, macros, nullptr,
+-                                     "main", profile.c_str(), configs[i].flags, 0, &binary,
+-                                     &errorMessage);
++            result = mD3DCompileFunc(source.c_str(), source.length(), gl::g_fakepath, macros,
++                                     nullptr, "main", profile.c_str(), configs[i].flags, 0,
++                                     &binary, &errorMessage);
+         }
+ 
+         double compileTime = platform->currentTime(platform) - startTime;
+diff --git a/third_party/angle/src/libANGLE/renderer/d3d/antique_gpu.h b/third_party/angle/src/libANGLE/renderer/d3d/antique_gpu.h
+new file mode 100644
+index 0000000..73885b0
+--- /dev/null
++++ b/third_party/angle/src/libANGLE/renderer/d3d/antique_gpu.h
+@@ -0,0 +1,130 @@
++// The graphics card of an Antique profile: name, id and shader functions, see gpu/config/gpu_switches.cc.
++
++#ifndef LIBANGLE_RENDERER_D3D_ANTIQUE_GPU_H_
++#define LIBANGLE_RENDERER_D3D_ANTIQUE_GPU_H_
++
++#include <string>
++#include <string_view>
++
++#include "common/platform.h"
++
++namespace rx
++{
++
++// ANGLE does not see the command line of Chromium, so the value is read from the process. Values have no spaces.
++inline std::string GetAntiqueSwitch(std::wstring_view prefix)
++{
++    const std::wstring_view line(GetCommandLineW());
++    const size_t found = line.find(prefix);
++    if (found == std::wstring_view::npos)
++    {
++        return std::string();
++    }
++    std::string value;
++    for (wchar_t c : line.substr(found + prefix.size()))
++    {
++        if (c == L' ' || c == L'"')
++        {
++            break;
++        }
++        value += static_cast<char>(c);
++    }
++    return value;
++}
++
++constexpr char kAntiqueTuringTrig[] = R"hlsl(// sin, cos and tan of NVIDIA cards since Turing, bit for bit, for cards that round differently.
++//
++// The card multiplies the angle by 1/2pi and drops the low bits, takes 25 bits of the fraction of a turn and
++// looks up one of 64 quadratic polynomials. The square is made without partial products below 2^19 and the
++// result is truncated. The table and the rule for the square are from PantheonSim, Apache License 2.0:
++// https://github.com/pantheongpu/pantheonsim (include/vgpu/exec/mufu_model.hpp, mufu_tables.inc)
++static const int3 antique_table[64] = {
++  int3(0, 205896, -112), int3(823463, 205840, -384), int3(1646436, 205648, -608), int3(2468414, 205344, -880),
++  int3(3288906, 204904, -1096), int3(4107418, 204352, -1368), int3(4923453, 203672, -1608), int3(5736526, 202864, -1832),
++  int3(6546141, 201944, -2096), int3(7351816, 200896, -2336), int3(8153060, 199728, -2576), int3(8949394, 198440, -2816),
++  int3(9740335, 197032, -3048), int3(10525413, 195504, -3280), int3(11304145, 193864, -3528), int3(12076070, 192104, -3760),
++  int3(12840725, 190224, -3976), int3(13597643, 188232, -4200), int3(14346367, 186128, -4424), int3(15086452, 183912, -4648),
++  int3(15817450, 181584, -4864), int3(16538916, 179152, -5096), int3(17250422, 176608, -5312), int3(17951542, 173952, -5504),
++  int3(18641840, 171200, -5720), int3(19320916, 168336, -5904), int3(19988350, 165376, -6104), int3(20643746, 162320, -6320),
++  int3(21286703, 159160, -6496), int3(21916841, 155912, -6712), int3(22533776, 152560, -6872), int3(23137138, 149120, -7048),
++  int3(23726565, 145592, -7232), int3(24301698, 141976, -7408), int3(24862194, 138272, -7568), int3(25407711, 134488, -7736),
++  int3(25937924, 130624, -7904), int3(26452518, 126672, -8032), int3(26951170, 122656, -8200), int3(27433593, 118560, -8344),
++  int3(27899488, 114392, -8472), int3(28348583, 110152, -8592), int3(28780594, 105856, -8744), int3(29195273, 101488, -8856),
++  int3(29592364, 97064, -8984), int3(29971632, 92576, -9088), int3(30332846, 88032, -9184), int3(30675788, 83440, -9296),
++  int3(31000253, 78792, -9376), int3(31306042, 74104, -9480), int3(31592974, 69368, -9568), int3(31860879, 64584, -9624),
++  int3(32109590, 59768, -9704), int3(32338961, 54912, -9760), int3(32548845, 50032, -9840), int3(32739132, 45112, -9888),
++  int3(32909694, 40168, -9936), int3(33060432, 35200, -9976), int3(33191257, 30208, -10000), int3(33302087, 25208, -10064),
++  int3(33392857, 20184, -10080), int3(33463517, 15144, -10080), int3(33514014, 10104, -10104), int3(33544326, 5056, -10120)
++};
++
++// The highest bit. Its neighbour is cleared, otherwise the conversion to float may round up to the next power.
++int antique_top(uint v) { return int(asuint(float(v & ~(v >> 1))) >> 23) - 127; }
++
++uint antique_square(uint x) {
++  uint h = x >> 9, l = x & 0x1ff;
++  return ((h * h) >> 1) + ((l >> 8) & (0 - ((h >> 1) & 1))) + ((l >> 7) & (0 - ((h >> 2) & 1))) +
++         ((l >> 6) & (0 - ((h >> 3) & 1))) + ((l >> 5) & (0 - ((h >> 4) & 1))) + ((l >> 4) & (0 - ((h >> 5) & 1))) +
++         ((l >> 3) & (0 - ((h >> 6) & 1))) + ((l >> 2) & (0 - ((h >> 7) & 1)));
++}
++
++// Segment i of the polynomials at x, the sum has 40 bits after the point and is kept as a * 256 + b.
++float antique_polynomial(int3 c, uint x, uint sign, bool last) {
++  int s = int(antique_square(x)), low = c.y * int(x & 0xff) + c.z * (s & 0xff);
++  uint a = uint(c.x) * 128 + uint(c.y * int(x >> 8) + c.z * (s >> 8) + (low >> 8)), b = uint(low & 0xff);
++  bool tiny = a < 0x1000000;
++  uint v = tiny ? (a << 8) | b : a;
++  int extra = antique_top(v) - 23;
++  if (extra > 0) v = (v >> uint(extra)) << uint(extra);
++  uint r = asuint(float(v) * (tiny ? 9.094947017729282e-13 : 2.3283064365386963e-10));
++  if (last && a < 0x80000000) r = 0x3f800000;  // The sum did not fit into 40 bits: exactly 1.
++  if (v == 0) r = 0;
++  return asfloat(r | sign);
++}
++
++float antique_unit(float angle, bool cosine) {
++  uint bits = asuint(angle), sign = cosine ? 0 : bits & 0x80000000, e = (bits >> 23) & 0xff, m = (bits & 0x7fffff) | 0x800000;
++  // m * 0xA2F983, that is 1/2pi, the upper 24 bits without rounding.
++  uint m1 = m >> 12, m0 = m & 0xfff, mid = m1 * 0x983 + m0 * 0xA2F + ((m0 * 0x983) >> 12), p = m1 * 0xA2F + (mid >> 12);
++  int shift = int(e) - 127;
++  if (p < 0x800000) { p = (p << 1) | ((mid >> 11) & 1); shift--; }
++  uint phase = shift >= 25 ? 0 : shift >= 0 ? p << uint(shift) : shift > -24 ? p >> uint(-shift) : 0;
++  if (cosine) phase += 0x800000;
++  uint z = phase & 0x7fffff;
++  if (phase & 0x800000) z ^= 0x7fffff;
++  if (phase & 0x1000000) sign ^= 0x80000000;
++  float r = antique_polynomial(antique_table[z >> 17], z & 0x1ffff, sign, (z >> 17) == 63);
++  if (e == 0) r = cosine ? 1.0 : angle;
++  if (e == 0xff) r = asfloat(bits | 0x7fc00000);
++  return r;
++}
++
++float antique_sin(float x) { return antique_unit(x, false); }
++float2 antique_sin(float2 x) { return float2(antique_sin(x.x), antique_sin(x.y)); }
++float3 antique_sin(float3 x) { return float3(antique_sin(x.xy), antique_sin(x.z)); }
++float4 antique_sin(float4 x) { return float4(antique_sin(x.xy), antique_sin(x.zw)); }
++float antique_cos(float x) { return antique_unit(x, true); }
++float2 antique_cos(float2 x) { return float2(antique_cos(x.x), antique_cos(x.y)); }
++float3 antique_cos(float3 x) { return float3(antique_cos(x.xy), antique_cos(x.z)); }
++float4 antique_cos(float4 x) { return float4(antique_cos(x.xy), antique_cos(x.zw)); }
++float antique_tan(float x) { return antique_sin(x) / antique_cos(x); }
++float2 antique_tan(float2 x) { return antique_sin(x) / antique_cos(x); }
++float3 antique_tan(float3 x) { return antique_sin(x) / antique_cos(x); }
++float4 antique_tan(float4 x) { return antique_sin(x) / antique_cos(x); }
++#define sin antique_sin
++#define cos antique_cos
++#define tan antique_tan
++#line 1
++)hlsl";
++
++// Text for the HLSL compiler. The shader itself stays the same everywhere else: pages can read it with
++// WEBGL_debug_shaders. Line numbers in messages do not change.
++inline std::string AddAntiqueMath(const std::string &hlsl)
++{
++    static const bool kTuring = GetAntiqueSwitch(L"--antique-gpu-math=") == "turing";
++    const auto uses           = [&hlsl](const char *name) { return hlsl.find(name) != std::string::npos; };
++    return kTuring && (uses("sin(") || uses("cos(") || uses("tan(")) ? kAntiqueTuringTrig + hlsl : hlsl;
++}
++
++}  // namespace rx
++
++#endif  // LIBANGLE_RENDERER_D3D_ANTIQUE_GPU_H_
+diff --git a/third_party/angle/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp b/third_party/angle/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
+index d886213..c1698af 100644
+--- a/third_party/angle/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
++++ b/third_party/angle/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
+@@ -13,6 +13,8 @@
+ #include "libANGLE/renderer/d3d/d3d11/Renderer11.h"
+ 
+ #include <EGL/eglext.h>
++#include <algorithm>
++#include <cstdlib>
+ #include <sstream>
+ 
+ #include "anglebase/no_destructor.h"
+@@ -39,6 +41,7 @@
+ #include "libANGLE/renderer/d3d/SurfaceD3D.h"
+ #include "libANGLE/renderer/d3d/TextureD3D.h"
+ #include "libANGLE/renderer/d3d/VertexDataManager.h"
++#include "libANGLE/renderer/d3d/antique_gpu.h"
+ #include "libANGLE/renderer/d3d/d3d11/Blit11.h"
+ #include "libANGLE/renderer/d3d/d3d11/Buffer11.h"
+ #include "libANGLE/renderer/d3d/d3d11/Clear11.h"
+@@ -2361,8 +2364,22 @@ std::string Renderer11::getRendererDescription() const
+ {
+     std::ostringstream rendererString;
+ 
+-    rendererString << mDescription;
+-    rendererString << " (" << gl::FmtHex(mAdapterDescription.DeviceId) << ")";
++    std::string name = GetAntiqueSwitch(L"--antique-gpu-name=");
++    std::replace(name.begin(), name.end(), '_', ' ');
++    // Only for a card of the same vendor: a software adapter does not become a card.
++    if (!name.empty() && name.rfind(getVendorString(), 0) == 0)
++    {
++        const std::string id = GetAntiqueSwitch(L"--antique-gpu-id=");
++        rendererString << name;
++        rendererString << " ("
++                       << gl::FmtHex(static_cast<UINT>(std::strtoul(id.c_str(), nullptr, 16)))
++                       << ")";
++    }
++    else
++    {
++        rendererString << mDescription;
++        rendererString << " (" << gl::FmtHex(mAdapterDescription.DeviceId) << ")";
++    }
+     rendererString << " Direct3D11";
+     if (mD3d12Module)
+         rendererString << "on12";
+diff --git a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+index 5d35a35..cb62da1 100644
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "third_party/blink/renderer/modules/webgpu/gpu_adapter.h"
+ 
++#include "base/command_line.h"
++#include "gpu/config/gpu_switches.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
+@@ -97,6 +99,14 @@ GPUAdapter::GPUAdapter(
+ 
+   vendor_ = String::FromUtf8(info.vendor);
+   architecture_ = String::FromUtf8(info.architecture);
++  const std::string antique_architecture =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          ::switches::kAntiqueGpuArchitecture);
++  // A software adapter does not become a card.
++  if (!antique_architecture.empty() &&
++      adapter_type_ != wgpu::AdapterType::CPU) {
++    architecture_ = String::FromUtf8(antique_architecture);
++  }
+   if (info.deviceID <= 0xffff) {
+     device_ = Format("0x{:04x}", info.deviceID);
+   } else {
+diff --git a/third_party/dawn/src/dawn/native/d3d/AntiqueGpu.h b/third_party/dawn/src/dawn/native/d3d/AntiqueGpu.h
+new file mode 100644
+index 0000000..bb308e0
+--- /dev/null
++++ b/third_party/dawn/src/dawn/native/d3d/AntiqueGpu.h
+@@ -0,0 +1,154 @@
++// Shader functions of the graphics card of an Antique profile, see gpu/config/gpu_switches.cc.
++
++#ifndef SRC_DAWN_NATIVE_D3D_ANTIQUEGPU_H_
++#define SRC_DAWN_NATIVE_D3D_ANTIQUEGPU_H_
++
++#include <string>
++#include <string_view>
++
++#include "src/dawn/native/d3d/d3d_platform.h"
++
++namespace dawn::native::d3d {
++
++constexpr char kAntiqueTuringTrig[] = R"hlsl(// sin, cos and tan of NVIDIA cards since Turing, bit for bit, for cards that round differently.
++//
++// The card multiplies the angle by 1/2pi and drops the low bits, takes 25 bits of the fraction of a turn and
++// looks up one of 64 quadratic polynomials. The square is made without partial products below 2^19 and the
++// result is truncated. The table and the rule for the square are from PantheonSim, Apache License 2.0:
++// https://github.com/pantheongpu/pantheonsim (include/vgpu/exec/mufu_model.hpp, mufu_tables.inc)
++static const int3 antique_table[64] = {
++  int3(0, 205896, -112), int3(823463, 205840, -384), int3(1646436, 205648, -608), int3(2468414, 205344, -880),
++  int3(3288906, 204904, -1096), int3(4107418, 204352, -1368), int3(4923453, 203672, -1608), int3(5736526, 202864, -1832),
++  int3(6546141, 201944, -2096), int3(7351816, 200896, -2336), int3(8153060, 199728, -2576), int3(8949394, 198440, -2816),
++  int3(9740335, 197032, -3048), int3(10525413, 195504, -3280), int3(11304145, 193864, -3528), int3(12076070, 192104, -3760),
++  int3(12840725, 190224, -3976), int3(13597643, 188232, -4200), int3(14346367, 186128, -4424), int3(15086452, 183912, -4648),
++  int3(15817450, 181584, -4864), int3(16538916, 179152, -5096), int3(17250422, 176608, -5312), int3(17951542, 173952, -5504),
++  int3(18641840, 171200, -5720), int3(19320916, 168336, -5904), int3(19988350, 165376, -6104), int3(20643746, 162320, -6320),
++  int3(21286703, 159160, -6496), int3(21916841, 155912, -6712), int3(22533776, 152560, -6872), int3(23137138, 149120, -7048),
++  int3(23726565, 145592, -7232), int3(24301698, 141976, -7408), int3(24862194, 138272, -7568), int3(25407711, 134488, -7736),
++  int3(25937924, 130624, -7904), int3(26452518, 126672, -8032), int3(26951170, 122656, -8200), int3(27433593, 118560, -8344),
++  int3(27899488, 114392, -8472), int3(28348583, 110152, -8592), int3(28780594, 105856, -8744), int3(29195273, 101488, -8856),
++  int3(29592364, 97064, -8984), int3(29971632, 92576, -9088), int3(30332846, 88032, -9184), int3(30675788, 83440, -9296),
++  int3(31000253, 78792, -9376), int3(31306042, 74104, -9480), int3(31592974, 69368, -9568), int3(31860879, 64584, -9624),
++  int3(32109590, 59768, -9704), int3(32338961, 54912, -9760), int3(32548845, 50032, -9840), int3(32739132, 45112, -9888),
++  int3(32909694, 40168, -9936), int3(33060432, 35200, -9976), int3(33191257, 30208, -10000), int3(33302087, 25208, -10064),
++  int3(33392857, 20184, -10080), int3(33463517, 15144, -10080), int3(33514014, 10104, -10104), int3(33544326, 5056, -10120)
++};
++
++// The highest bit. Its neighbour is cleared, otherwise the conversion to float may round up to the next power.
++int antique_top(uint v) { return int(asuint(float(v & ~(v >> 1))) >> 23) - 127; }
++
++uint antique_square(uint x) {
++  uint h = x >> 9, l = x & 0x1ff;
++  return ((h * h) >> 1) + ((l >> 8) & (0 - ((h >> 1) & 1))) + ((l >> 7) & (0 - ((h >> 2) & 1))) +
++         ((l >> 6) & (0 - ((h >> 3) & 1))) + ((l >> 5) & (0 - ((h >> 4) & 1))) + ((l >> 4) & (0 - ((h >> 5) & 1))) +
++         ((l >> 3) & (0 - ((h >> 6) & 1))) + ((l >> 2) & (0 - ((h >> 7) & 1)));
++}
++
++// Segment i of the polynomials at x, the sum has 40 bits after the point and is kept as a * 256 + b.
++float antique_polynomial(int3 c, uint x, uint sign, bool last) {
++  int s = int(antique_square(x)), low = c.y * int(x & 0xff) + c.z * (s & 0xff);
++  uint a = uint(c.x) * 128 + uint(c.y * int(x >> 8) + c.z * (s >> 8) + (low >> 8)), b = uint(low & 0xff);
++  bool tiny = a < 0x1000000;
++  uint v = tiny ? (a << 8) | b : a;
++  int extra = antique_top(v) - 23;
++  if (extra > 0) v = (v >> uint(extra)) << uint(extra);
++  uint r = asuint(float(v) * (tiny ? 9.094947017729282e-13 : 2.3283064365386963e-10));
++  if (last && a < 0x80000000) r = 0x3f800000;  // The sum did not fit into 40 bits: exactly 1.
++  if (v == 0) r = 0;
++  return asfloat(r | sign);
++}
++
++float antique_unit(float angle, bool cosine) {
++  uint bits = asuint(angle), sign = cosine ? 0 : bits & 0x80000000, e = (bits >> 23) & 0xff, m = (bits & 0x7fffff) | 0x800000;
++  // m * 0xA2F983, that is 1/2pi, the upper 24 bits without rounding.
++  uint m1 = m >> 12, m0 = m & 0xfff, mid = m1 * 0x983 + m0 * 0xA2F + ((m0 * 0x983) >> 12), p = m1 * 0xA2F + (mid >> 12);
++  int shift = int(e) - 127;
++  if (p < 0x800000) { p = (p << 1) | ((mid >> 11) & 1); shift--; }
++  uint phase = shift >= 25 ? 0 : shift >= 0 ? p << uint(shift) : shift > -24 ? p >> uint(-shift) : 0;
++  if (cosine) phase += 0x800000;
++  uint z = phase & 0x7fffff;
++  if (phase & 0x800000) z ^= 0x7fffff;
++  if (phase & 0x1000000) sign ^= 0x80000000;
++  float r = antique_polynomial(antique_table[z >> 17], z & 0x1ffff, sign, (z >> 17) == 63);
++  if (e == 0) r = cosine ? 1.0 : angle;
++  if (e == 0xff) r = asfloat(bits | 0x7fc00000);
++  return r;
++}
++
++float antique_sin(float x) { return antique_unit(x, false); }
++float2 antique_sin(float2 x) { return float2(antique_sin(x.x), antique_sin(x.y)); }
++float3 antique_sin(float3 x) { return float3(antique_sin(x.xy), antique_sin(x.z)); }
++float4 antique_sin(float4 x) { return float4(antique_sin(x.xy), antique_sin(x.zw)); }
++float antique_cos(float x) { return antique_unit(x, true); }
++float2 antique_cos(float2 x) { return float2(antique_cos(x.x), antique_cos(x.y)); }
++float3 antique_cos(float3 x) { return float3(antique_cos(x.xy), antique_cos(x.z)); }
++float4 antique_cos(float4 x) { return float4(antique_cos(x.xy), antique_cos(x.zw)); }
++float antique_tan(float x) { return antique_sin(x) / antique_cos(x); }
++float2 antique_tan(float2 x) { return antique_sin(x) / antique_cos(x); }
++float3 antique_tan(float3 x) { return antique_sin(x) / antique_cos(x); }
++float4 antique_tan(float4 x) { return antique_sin(x) / antique_cos(x); }
++#define sin antique_sin
++#define cos antique_cos
++#define tan antique_tan
++#line 1
++)hlsl";
++
++constexpr char kAntiqueTuringTanh[] = R"hlsl(// tanh of NVIDIA cards since Turing, bit for bit. Comes after nvidia_turing_trig.hlsl. Only for DXC: FXC makes tanh
++// from exp, which is the same on Pascal. The larger the number, the more segments there are for each power of two.
++static const int3 antique_tanh_table[51] = {
++  int3(131072, 32768, -4), int3(262140, 65532, -24), int3(524248, 131048, -208), int3(1048236, 130952, -328),
++  int3(1571716, 130788, -440), int3(2094424, 261168, -2544), int3(3136536, 259904, -3552), int3(4172596, 258128, -4472),
++  int3(5200620, 255888, -5408), int3(6218744, 253184, -6320), int3(7225152, 250024, -7128), int3(8218080, 493088, -33104),
++  int3(10157208, 476480, -38592), int3(12024448, 457144, -42976), int3(13809984, 435608, -46304), int3(15506000, 825136, -197184),
++  int3(18609312, 725984, -201216), int3(21312208, 625008, -193216), int3(23619344, 528176, -177376), int3(25555088, 439376, -157168),
++  int3(27155824, 360816, -135648), int3(28463888, 293072, -114304), int3(29522280, 236008, -94768), int3(30371904, 188720, -77472),
++  int3(31049608, 150080, -62752), int3(31587440, 118800, -50304), int3(32012536, 93728, -40144), int3(32347456, 73748, -31892),
++  int3(32610690, 57884, -25180), int3(32817162, 45348, -19796), int3(32978842, 35492, -15568), int3(33105314, 27740, -12188),
++  int3(33204138, 21670, -9552), int3(33281310, 16914, -7468), int3(33341530, 13198, -5840), int3(33388508, 10292, -4556),
++  int3(33425140, 8024, -3556), int3(33453696, 6254, -2772), int3(33475954, 4874, -2164), int3(33493296, 3798, -1684),
++  int3(33506810, 2958, -1308), int3(33517338, 2304, -1016), int3(33525540, 1794, -788), int3(33532000, 5272, -7008),
++  int3(33546176, 1944, -2592), int3(33551392, 712, -928), int3(33553312, 264, -352), int3(33554024, 96, -128),
++  int3(33554280, 40, -64), int3(33554376, 16, -32), int3(33554408, 8, -16)
++};
++static const uint2 antique_tanh_split[11] = {
++  uint2(0, 0), uint2(0, 1), uint2(0, 2), uint2(1, 3), uint2(1, 5), uint2(2, 7), uint2(2, 11), uint2(2, 15), uint2(3, 19),
++  uint2(4, 27), uint2(3, 43)
++};
++
++float antique_tanh(float x) {
++  uint bits = asuint(x), sign = bits & 0x80000000, e = (bits >> 23) & 0xff, m = bits & 0x7fffff;
++  uint2 split = antique_tanh_split[clamp(int(e) - 119, 0, 10)];
++  float r = antique_polynomial(antique_tanh_table[split.y + (m >> (23 - split.x))], (m >> (6 - split.x)) & 0x1ffff, sign, false);
++  if (e >= 130) r = asfloat(sign | 0x3f800000);
++  if (e < 119 || (e == 0xff && m != 0)) r = x;
++  return r;
++}
++float2 antique_tanh(float2 x) { return float2(antique_tanh(x.x), antique_tanh(x.y)); }
++float3 antique_tanh(float3 x) { return float3(antique_tanh(x.xy), antique_tanh(x.z)); }
++float4 antique_tanh(float4 x) { return float4(antique_tanh(x.xy), antique_tanh(x.zw)); }
++#define tanh antique_tanh
++#line 1
++)hlsl";
++
++// Text for the HLSL compiler. Dawn does not see the command line of Chromium, so it is read from the process.
++inline void AddAntiqueMath(std::string* hlsl, bool isDXC) {
++    static const bool kTuring = std::wstring_view(GetCommandLineW()).find(L"--antique-gpu-math=turing") !=
++                                std::wstring_view::npos;
++    if (!kTuring) {
++        return;
++    }
++    const auto uses = [hlsl](const char* name) { return hlsl->find(name) != std::string::npos; };
++    // FXC makes tanh from exp, which is the same on all NVIDIA cards.
++    const bool tanh = isDXC && uses("tanh(");
++    if (tanh) {
++        hlsl->insert(0, kAntiqueTuringTanh);
++    }
++    if (tanh || uses("sin(") || uses("cos(") || uses("tan(")) {
++        hlsl->insert(0, kAntiqueTuringTrig);
++    }
++}
++
++}  // namespace dawn::native::d3d
++
++#endif  // SRC_DAWN_NATIVE_D3D_ANTIQUEGPU_H_
+diff --git a/third_party/dawn/src/dawn/native/d3d/ShaderUtils.cpp b/third_party/dawn/src/dawn/native/d3d/ShaderUtils.cpp
+index 1e8328b..74b0788 100644
+--- a/third_party/dawn/src/dawn/native/d3d/ShaderUtils.cpp
++++ b/third_party/dawn/src/dawn/native/d3d/ShaderUtils.cpp
+@@ -33,6 +33,7 @@
+ #include <vector>
+ 
+ #include "dawn/platform/DawnPlatform.h"
++#include "src/dawn/native/d3d/AntiqueGpu.h"
+ #include "src/dawn/native/d3d/BlobD3D.h"
+ #include "src/dawn/native/d3d/D3DCompilationRequest.h"
+ #include "src/dawn/native/d3d/D3DError.h"
+@@ -381,6 +382,7 @@ ResultOrUnknownError<CompiledShader> CompileShader(d3d::D3DCompilationRequest r)
+     bool dumpShadersOnFailure = r.hlsl.dumpShaders || r.hlsl.dumpShadersOnFailure;
+     // Compile the source shader to HLSL.
+     DAWN_TRY(TranslateToHLSL(std::move(r.hlsl), r.tracePlatform, &compiledShader));
++    AddAntiqueMath(&compiledShader.hlslSource, r.bytecode.compiler == d3d::Compiler::DXC);
+ 
+     switch (r.bytecode.compiler) {
+         case d3d::Compiler::DXC: {

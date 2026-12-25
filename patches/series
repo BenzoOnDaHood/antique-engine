@@ -2,3 +2,5 @@
 # Every patch has its own command line switch and changes nothing without it.
 timezone.patch
 webrtc-closed-udp.patch
+# Not compiled yet:
+# gpu.patch

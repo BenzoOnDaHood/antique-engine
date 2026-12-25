@@ -56,10 +56,21 @@ def patches():
     return [ROOT / 'patches' / line for line in lines if line and not line.startswith('#')]
 
 
-def git(*args):
+def git(*args, cwd=None):
     """Output of a git command for the sources, split at NUL."""
-    out = subprocess.run(['git', *map(str, args)], cwd=SRC, check=True, stdout=subprocess.PIPE, env=environment()).stdout
+    out = subprocess.run(['git', *map(str, args)], cwd=cwd or SRC, check=True, stdout=subprocess.PIPE, env=environment()).stdout
     return [item for item in out.decode().split('\0') if item]
+
+
+def by_repository(names):
+    """Files grouped by their git repository: ANGLE, Dawn and others have their own inside the sources."""
+    groups = {}
+    for name in sorted(names):
+        folder = (SRC / name).parent
+        while not (folder / '.git').exists():
+            folder = folder.parent
+        groups.setdefault(folder, []).append((SRC / name).relative_to(folder).as_posix())
+    return groups
 
 
 def apply_patches():
@@ -71,9 +82,10 @@ def apply_patches():
     for name in before:
         old[name] = (SRC / name).read_bytes(), (SRC / name).stat().st_mtime_ns
         (SRC / name).unlink()
-    ours = git('ls-files', '-z', '--', *sorted(before)) if before else []
-    if ours:  # The rest are new files made by patches.
-        run('git', 'checkout', '-q', 'HEAD', '--', *ours, cwd=SRC)
+    for folder, names in by_repository(before).items():
+        ours = git('ls-files', '-z', '--', *names, cwd=folder)
+        if ours:  # The rest are new files made by patches.
+            run('git', 'checkout', '-q', 'HEAD', '--', *ours, cwd=folder)
     for patch in patches():
         run('git', 'apply', '--verbose', patch, cwd=SRC)
     for name, (data, time_ns) in old.items():
@@ -127,7 +139,7 @@ def compile_(until_minute, jobs):
         print(f'Compiling for up to {left() / 60:.0f} min', flush=True)
     ninja = [SRC / 'third_party' / 'ninja' / 'ninja.exe', '-j', jobs, '-C', OUT]
     # Patched files first: a mistake in a patch shows up in hours, not in days.
-    sources = [line for line in (WORK / 'patched.txt').read_text(encoding='utf8').split() if line.endswith('.cc')]
+    sources = [line for line in (WORK / 'patched.txt').read_text(encoding='utf8').split() if line.endswith(('.cc', '.cpp'))]
     code = run_limited([*ninja, '-k', 0, *(f'../../{name}^' for name in sources)], left(), cwd=SRC, env=environment()) if sources else 0
     if code == 0:
         print('Patched files are compiled', flush=True)
