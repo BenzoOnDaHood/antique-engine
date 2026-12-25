@@ -69,7 +69,9 @@ jobs:
           Get-PSDrive C, D | Format-Table Name, Used, Free
           New-Item D:\state -ItemType Directory | Out-Null
           7z a -tzip D:\state\state.zip D:\b\* -mx=3 -mtc=on -bso0
-          if ($LASTEXITCODE) { throw '7z failed' }
+          # 1 is a warning: links in node_modules/.bin that Windows can't read. The build does not need them.
+          if ($LASTEXITCODE -gt 1) { throw '7z failed' }
+          $global:LASTEXITCODE = 0
           '{0:N1} GB' -f ((Get-Item D:\state\state.zip).Length / 1GB)
       - name: Upload the state
         if: ${{ !cancelled() && steps.compile.outcome != 'skipped' }}
