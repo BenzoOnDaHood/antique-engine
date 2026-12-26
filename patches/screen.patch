@@ -206,7 +206,7 @@ index 3fbc8a99b3..710ec9613d 100644
  
  #endif  // UI_DISPLAY_WIN_SCREEN_WIN_H_
 diff --git a/ui/display/win/screen_win_display.cc b/ui/display/win/screen_win_display.cc
-index f48e08d352..baa978eb47 100644
+index f48e08d352..26a3bae286 100644
 --- a/ui/display/win/screen_win_display.cc
 +++ b/ui/display/win/screen_win_display.cc
 @@ -5,6 +5,7 @@
@@ -217,7 +217,7 @@ index f48e08d352..baa978eb47 100644
  
  namespace display {
  namespace win {
-@@ -42,6 +43,18 @@ ScreenWinDisplay::ScreenWinDisplay(const Display& display,
+@@ -42,6 +43,20 @@ ScreenWinDisplay::ScreenWinDisplay(const Display& display,
        screen_work_rect_(display_info.screen_work_rect()),
        hmonitor_(display_info.hmonitor()) {}
  
@@ -226,6 +226,8 @@ index f48e08d352..baa978eb47 100644
 +  pixel_bounds_ = screen_rect;
 +  screen_rect_ = screen_rect;
 +  screen_work_rect_ = screen_work_rect;
++  // The name of the real monitor gives away its size.
++  display_.set_label(std::string());
 +  const float scale = 1.0f / display_.device_scale_factor();
 +  const gfx::Vector2d origin = screen_rect.OffsetFromOrigin();
 +  display_.set_bounds(gfx::ScaleToEnclosingRect(screen_rect - origin, scale));

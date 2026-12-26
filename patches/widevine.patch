@@ -1,0 +1,49 @@
+Widevine: the same first message as in release Chrome. Works together with three options in args.gn.
+
+Without them the module that plays protected video answers any site with a ready license request in clear text, 1704 bytes
+long, 1506 of them the same in every profile of a computer. Release Chrome first asks for a certificate, 2 bytes.
+The storage id is made from a salt of the profile and the site, there is nothing about the computer in it. The browser is
+passed to the module for verification as it is: not signed, the signature of Google is not imitated.
+Based on patches 0063 and 0064 of https://github.com/furyteamtop/fury-antidetect-browser (core/patches, BSD-3-Clause).
+
+diff --git a/chrome/browser/media/cdm_storage_id.cc b/chrome/browser/media/cdm_storage_id.cc
+index 922cb15fde..f916a22420 100644
+--- a/chrome/browser/media/cdm_storage_id.cc
++++ b/chrome/browser/media/cdm_storage_id.cc
+@@ -23,8 +23,6 @@
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ #if BUILDFLAG(ENABLE_RLZ)
+ #include "rlz/lib/machine_id.h"
+-#else
+-#error "RLZ must be enabled on Windows/Mac"
+ #endif  // BUILDFLAG(ENABLE_RLZ)
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ 
+@@ -97,7 +95,13 @@ void ComputeStorageId(const std::vector<uint8_t>& profile_salt,
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+   std::string machine_id;
+   std::string storage_id_key = GetCdmStorageIdKey();
++#if BUILDFLAG(ENABLE_RLZ)
+   rlz_lib::GetMachineId(&machine_id);
++#else
++  // Antique: no RLZ here, and an identifier of the computer is not wanted. The
++  // result still differs per profile, because of the salt, and per origin.
++  machine_id = "antique";
++#endif  // BUILDFLAG(ENABLE_RLZ)
+   std::move(callback).Run(
+       CalculateStorageId(storage_id_key, profile_salt, origin, machine_id));
+ 
+diff --git a/third_party/widevine/cdm/widevine.gni b/third_party/widevine/cdm/widevine.gni
+index e8427c4843..9ef6c6bdbc 100644
+--- a/third_party/widevine/cdm/widevine.gni
++++ b/third_party/widevine/cdm/widevine.gni
+@@ -56,7 +56,8 @@ declare_args() {
+ # Enable Widevine CDM host verification, which will sign additional binaries
+ # with Widevine certs and copy signature files as needed.
+ enable_widevine_cdm_host_verification =
+-    enable_library_widevine_cdm && enable_cdm_host_verification
++    enable_library_widevine_cdm && enable_cdm_host_verification &&
++    is_chrome_branded  # Antique: only Google can sign, so nothing is signed.
+ 
+ declare_args() {
+   # If set, and Widevine CDM host verification signing failed due to no signing

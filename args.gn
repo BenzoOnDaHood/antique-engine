@@ -11,6 +11,11 @@ proprietary_codecs = true
 ffmpeg_branding = "Chrome"
 # Off by default in unbranded builds. The Widevine module itself is not part of the build.
 enable_widevine = true
+# On only with Google branding by default. Without them the module sends the same clear text data from every profile of a
+# computer, see patches/widevine.patch. The key is not a secret, it only separates this browser from others.
+enable_cdm_storage_id = true
+enable_cdm_host_verification = true
+alternate_cdm_storage_id_key = "antique-engine-storage-id-key-0001"
 # Unbranded builds turn on experimental features from the testing config. Release Chrome does not.
 disable_fieldtrial_testing_config = true
 

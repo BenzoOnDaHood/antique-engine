@@ -1,0 +1,38 @@
+--antique-chrome-brand also installs Google Docs Offline in a new profile, as release Chrome does.
+
+Pages can request a file of this extension, so its absence is visible. The browser downloads it from the Chrome Web Store
+by itself, nothing of it is in the build. Without the switch nothing changes.
+
+diff --git a/chrome/browser/extensions/preinstalled_extensions.cc b/chrome/browser/extensions/preinstalled_extensions.cc
+index f0c36044ef..d085cb29e9 100644
+--- a/chrome/browser/extensions/preinstalled_extensions.cc
++++ b/chrome/browser/extensions/preinstalled_extensions.cc
+@@ -11,6 +11,7 @@
+ #include <set>
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "build/branding_buildflags.h"
+@@ -19,6 +20,7 @@
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/common/extensions/extension_constants.h"
+ #include "chrome/common/pref_names.h"
++#include "components/embedder_support/switches.h"
+ #include "components/pref_registry/pref_registry_syncable.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/version_info/version_info.h"
+@@ -207,6 +209,12 @@ void Provider::SetPrefs(base::DictValue prefs) {
+   if (perform_new_installation_) {
+     AddExtension(extension_misc::kDocsOfflineExtensionId, prefs);
+   }
++#else
++  if (perform_new_installation_ &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          embedder_support::kAntiqueChromeBrand)) {
++    AddExtension(extension_misc::kDocsOfflineExtensionId, prefs);
++  }
+ #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
+ 
+ #if BUILDFLAG(ENABLE_PLATFORM_APPS)

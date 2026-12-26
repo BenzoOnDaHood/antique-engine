@@ -9,3 +9,5 @@ machine.patch
 voices.patch
 fonts.patch
 screen.patch
+widevine.patch
+default-extension.patch
